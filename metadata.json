@@ -1,0 +1,6 @@
+{
+  "name": "YT Music for Windows 11",
+  "description": "Fluent Windows 11 desktop client for YT Music with Mica surfaces, 5-band graphic equalizer, synced lyrics, queue management, local audio playback, and mini-player mode.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
