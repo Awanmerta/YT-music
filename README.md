@@ -7,7 +7,8 @@
 > **If you somehow obtained access to this project, source code, or build:**
 > Please **do not use, copy, modify, host, or distribute** any part of it without explicit permission. Contact the owner immediately:
 >
-> - **Email:** `abangfaried3@gmail.com`
+> - **Instagram (Primary):** [@wujutaseliawang](https://instagram.com/wujutaseliawang)
+> - **Email (Secondary):** `abangfaried3@gmail.com`
 
 ---
 
@@ -60,4 +61,4 @@ Configure environment variables based on `.env.example` before running locally.
 ## Ownership & Contact
 
 All rights reserved. This is an unpublished, private project (`"private": true`).  
-If you have ended up with a copy of this repository or build by any means, please reach out to **`abangfaried3@gmail.com`**.
+If you have ended up with a copy of this repository or build by any means, please contact me on Instagram at **[@wujutaseliawang](https://instagram.com/wujutaseliawang)** (or via email at **`abangfaried3@gmail.com`** as a secondary option).
