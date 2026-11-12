@@ -7,17 +7,24 @@ import {
   Library,
   ListMusic,
   Plus,
+  RefreshCw,
   Upload,
+  Youtube,
 } from 'lucide-react';
+import { type YouTubeSyncedPlaylist } from '../services/youtubeSync';
 import { ClientView, Playlist } from '../types/music';
 
 interface SidebarProps {
   activeView: ClientView;
   activePlaylistId: string | null;
   playlists: Playlist[];
+  ytPlaylists: YouTubeSyncedPlaylist[];
   likedCount: number;
+  ytLikedCount?: number;
   onSelectView: (view: ClientView) => void;
   onSelectPlaylist: (playlistId: string) => void;
+  onSelectYtPlaylist: (playlist: YouTubeSyncedPlaylist) => void;
+  onOpenYouTubeSync: () => void;
   onOpenNewPlaylist: () => void;
   onImportLocalFiles: (files: FileList) => void;
 }
@@ -26,9 +33,13 @@ export function Sidebar({
   activeView,
   activePlaylistId,
   playlists,
+  ytPlaylists,
   likedCount,
+  ytLikedCount = 0,
   onSelectView,
   onSelectPlaylist,
+  onSelectYtPlaylist,
+  onOpenYouTubeSync,
   onOpenNewPlaylist,
   onImportLocalFiles,
 }: SidebarProps) {
@@ -124,6 +135,64 @@ export function Sidebar({
               </span>
             </button>
 
+            {ytLikedCount > 0 && (
+              <button
+                type="button"
+                onClick={() => onSelectPlaylist('__yt_liked__')}
+                className={`w-full flex items-center justify-between px-3 h-9 rounded-lg text-[13px] transition-colors ${
+                  activeView === 'playlist' && activePlaylistId === '__yt_liked__'
+                    ? 'bg-black/[0.07] dark:bg-white/[0.09] text-zinc-950 dark:text-white font-medium'
+                    : 'text-zinc-600 dark:text-zinc-400 hover:bg-black/[0.04] dark:hover:bg-white/[0.05] hover:text-zinc-900 dark:hover:text-zinc-100'
+                }`}
+              >
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <Youtube size={14} className="text-rose-500 shrink-0" />
+                  <span className="truncate">YT Liked Music</span>
+                </span>
+                <span className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500 tabular-nums shrink-0 ml-2">
+                  {ytLikedCount}
+                </span>
+              </button>
+            )}
+
+            {/* Synced YT Music Playlists */}
+            {ytPlaylists.map((pl) => {
+              const isSelected = activeView === 'playlist' && activePlaylistId === pl.id;
+              return (
+                <button
+                  key={`yt-${pl.id}`}
+                  type="button"
+                  onClick={() => onSelectYtPlaylist(pl)}
+                  title={pl.title}
+                  className={`w-full flex items-center justify-between px-3 h-9 rounded-lg text-[13px] transition-colors ${
+                    isSelected
+                      ? 'bg-black/[0.07] dark:bg-white/[0.09] text-zinc-950 dark:text-white font-medium'
+                      : 'text-zinc-600 dark:text-zinc-400 hover:bg-black/[0.04] dark:hover:bg-white/[0.05] hover:text-zinc-900 dark:hover:text-zinc-100'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    {pl.artwork ? (
+                      <img
+                        src={pl.artwork}
+                        alt=""
+                        referrerPolicy="no-referrer"
+                        className="w-4 h-4 rounded-[3px] object-cover shrink-0 border border-black/10 dark:border-white/10"
+                      />
+                    ) : (
+                      <ListMusic size={14} className="shrink-0 text-rose-500/80" />
+                    )}
+                    <span className="truncate">{pl.title}</span>
+                  </span>
+                  {pl.itemCount > 0 && (
+                    <span className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500 tabular-nums shrink-0 ml-2">
+                      {pl.itemCount}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+
+            {/* Custom User Playlists */}
             {playlists.map((pl) => {
               const isSelected = activeView === 'playlist' && activePlaylistId === pl.id;
               return (
@@ -147,6 +216,17 @@ export function Sidebar({
                 </button>
               );
             })}
+
+            {ytPlaylists.length === 0 && playlists.length === 0 && (
+              <button
+                type="button"
+                onClick={onOpenYouTubeSync}
+                className="w-full flex items-center gap-2.5 px-3 py-2 mt-1 rounded-lg text-[12px] text-zinc-500 dark:text-zinc-400 hover:bg-black/[0.04] dark:hover:bg-white/[0.05] hover:text-zinc-800 dark:hover:text-zinc-200 transition-colors text-left"
+              >
+                <RefreshCw size={13} className="shrink-0 text-rose-500" />
+                <span className="truncate">Sync YT Music playlists</span>
+              </button>
+            )}
           </div>
         </div>
       </div>

@@ -403,40 +403,14 @@ export const INITIAL_TRACKS: Track[] = [
   },
 ];
 
-export const INITIAL_PLAYLISTS: Playlist[] = [
-  {
-    id: 'pl-focus',
-    name: 'Focus Flow',
-    description: 'Architectural instrumentals and steady ambient rhythms built for deep work.',
-    artwork: ART_FOCUS,
-    trackIds: ['trk-02', 'trk-06', 'trk-08', 'trk-12'],
-    createdAt: 1700000000000,
-  },
-  {
-    id: 'pl-midnight',
-    name: 'Midnight Drive',
-    description: 'Late-night rain, neon reflections, and analog synth grooves.',
-    artwork: ART_MIDNIGHT,
-    trackIds: ['trk-01', 'trk-04', 'trk-11', 'trk-07'],
-    createdAt: 1700000000001,
-  },
-  {
-    id: 'pl-studio',
-    name: 'Studio Sessions',
-    description: 'Warm vinyl neo-soul, brushed drums, and tube-amp classics.',
-    artwork: ART_SOUL,
-    trackIds: ['trk-05', 'trk-11', 'trk-01', 'trk-03'],
-    createdAt: 1700000000002,
-  },
-  {
-    id: 'pl-morning',
-    name: 'Morning Acoustic',
-    description: 'Sunlit indie folk and warm acoustic guitar for slow starts.',
-    artwork: ART_ACOUSTIC,
-    trackIds: ['trk-03', 'trk-09', 'trk-02', 'trk-05'],
-    createdAt: 1700000000003,
-  },
-];
+export const LEGACY_DEFAULT_PLAYLIST_IDS = new Set([
+  'pl-focus',
+  'pl-midnight',
+  'pl-studio',
+  'pl-morning',
+]);
+
+export const INITIAL_PLAYLISTS: Playlist[] = [];
 
 export const EQ_PRESETS: Record<EqPresetName, number[]> = {
   Flat: [0, 0, 0, 0, 0],

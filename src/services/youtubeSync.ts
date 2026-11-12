@@ -35,6 +35,24 @@ export class YouTubeSyncDetailedError extends Error {
   }
 }
 
+export const YOUTUBE_DATA_API_ENABLE_URL =
+  'https://console.cloud.google.com/apis/api/youtube.googleapis.com/overview?project=gen-lang-client-0934503417';
+
+export async function syncPublicYouTubeChannel(channelQuery: string): Promise<{
+  channel: YouTubeChannelProfile;
+  playlists: YouTubeSyncedPlaylist[];
+}> {
+  const res = await fetch(`/api/ytm/channel?query=${encodeURIComponent(channelQuery.trim())}`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.channel) {
+    throw new Error(data?.error || 'Channel YouTube tidak ditemukan. Pastikan @handle atau URL benar.');
+  }
+  return {
+    channel: data.channel as YouTubeChannelProfile,
+    playlists: Array.isArray(data.playlists) ? (data.playlists as YouTubeSyncedPlaylist[]) : [],
+  };
+}
+
 export function extractYouTubePlaylistId(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
@@ -98,7 +116,7 @@ async function fetchYouTubeJson(url: string, accessToken: string): Promise<any> 
 
       if (errReason === 'accessNotConfigured' || errMsg.includes('YouTube Data API v3 has not been used')) {
         friendly =
-          'YouTube Data API v3 belum aktif di project Google Cloud (gen-lang-client-0934503417). Aktifkan YouTube Data API v3 di Google Cloud Console → APIs & Services.';
+          'YouTube Data API v3 masih disabled di project OAuth app ini (gen-lang-client-0934503417 / #472094281713). Jika Cloud Console terbuka di "My First Project" atau project lain, pastikan ganti ke akun Google pemilik project AI Studio dan pilih project gen-lang-client-0934503417.';
       } else if (errReason === 'insufficientPermissions' || res.status === 403) {
         friendly =
           'Izin baca YouTube (youtube.readonly) belum dicentang saat login, atau akun Google ini tidak memiliki channel YouTube aktif. Klik "Switch YouTube Channel" dan pastikan izin YouTube dicentang.';

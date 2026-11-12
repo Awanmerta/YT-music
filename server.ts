@@ -1,5 +1,7 @@
 import express from 'express';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
@@ -131,6 +133,162 @@ app.get('/api/ytm/home', async (_req, res) => {
   }
 });
 
+const GENERIC_SEED_TERMS = new Set([
+  'youtube music',
+  'youtube artist',
+  'yt music',
+  'yt music artist',
+  'local windows file',
+  'unknown artist',
+  'various artists',
+  'untitled playlist',
+  'youtube liked music',
+  'liked music',
+  'favorites',
+]);
+
+app.post('/api/ytm/recommendations', async (req, res) => {
+  try {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      seedVideoIds?: unknown;
+      seedArtists?: unknown;
+      seedPlaylistTitles?: unknown;
+      excludeVideoIds?: unknown;
+      excludePlaylistIds?: unknown;
+    };
+
+    const cleanList = (val: unknown, limit: number): string[] => {
+      if (!Array.isArray(val)) return [];
+      const out: string[] = [];
+      const seen = new Set<string>();
+      for (const item of val) {
+        if (typeof item !== 'string') continue;
+        const trimmed = item.trim();
+        const lower = trimmed.toLowerCase();
+        if (!trimmed || trimmed.length < 2 || GENERIC_SEED_TERMS.has(lower) || seen.has(lower)) {
+          continue;
+        }
+        seen.add(lower);
+        out.push(trimmed);
+        if (out.length >= limit) break;
+      }
+      return out;
+    };
+
+    const seedVideoIds = Array.isArray(body.seedVideoIds)
+      ? body.seedVideoIds
+          .filter((v): v is string => typeof v === 'string' && /^[a-zA-Z0-9_-]{6,20}$/.test(v.trim()))
+          .slice(0, 3)
+      : [];
+    const seedArtists = cleanList(body.seedArtists, 4);
+    const seedPlaylistTitles = cleanList(body.seedPlaylistTitles, 3);
+    const excludeSet = new Set(
+      Array.isArray(body.excludeVideoIds)
+        ? body.excludeVideoIds.filter((v): v is string => typeof v === 'string')
+        : []
+    );
+    const excludePlaylistSet = new Set(
+      Array.isArray(body.excludePlaylistIds)
+        ? body.excludePlaylistIds.filter((v): v is string => typeof v === 'string')
+        : []
+    );
+
+    if (seedVideoIds.length === 0 && seedArtists.length === 0 && seedPlaylistTitles.length === 0) {
+      res.json({ quickPicks: [], recommendedPlaylists: [], basisLabel: null });
+      return;
+    }
+
+    const ytm = await getYtm();
+
+    const artistQuery =
+      seedArtists.length >= 2
+        ? `${seedArtists[0]} ${seedArtists[1]} songs`
+        : seedArtists.length === 1
+          ? `${seedArtists[0]} similar songs`
+          : '';
+    const playlistSongQuery = seedPlaylistTitles[0] ? `${seedPlaylistTitles[0]} music` : '';
+    const playlistDiscoveryQuery = seedPlaylistTitles[0] || seedArtists[0] || '';
+
+    const [upNextPrimaryRes, upNextSecondaryRes, artistSongsRes, playlistSongsRes, playlistsRes] =
+      await Promise.allSettled([
+        seedVideoIds[0] ? ytm.getUpNexts(seedVideoIds[0]) : Promise.resolve([]),
+        seedVideoIds[1] && seedVideoIds[1] !== seedVideoIds[0]
+          ? ytm.getUpNexts(seedVideoIds[1])
+          : Promise.resolve([]),
+        artistQuery ? ytm.searchSongs(artistQuery) : Promise.resolve([]),
+        playlistSongQuery && playlistSongQuery !== artistQuery
+          ? ytm.searchSongs(playlistSongQuery)
+          : Promise.resolve([]),
+        playlistDiscoveryQuery ? ytm.searchPlaylists(playlistDiscoveryQuery) : Promise.resolve([]),
+      ]);
+
+    const buckets: any[][] = [
+      upNextPrimaryRes.status === 'fulfilled' && Array.isArray(upNextPrimaryRes.value)
+        ? upNextPrimaryRes.value.map(normalizeSong).filter(Boolean)
+        : [],
+      playlistSongsRes.status === 'fulfilled' && Array.isArray(playlistSongsRes.value)
+        ? playlistSongsRes.value.slice(0, 10).map(normalizeSong).filter(Boolean)
+        : [],
+      artistSongsRes.status === 'fulfilled' && Array.isArray(artistSongsRes.value)
+        ? artistSongsRes.value.slice(0, 10).map(normalizeSong).filter(Boolean)
+        : [],
+      upNextSecondaryRes.status === 'fulfilled' && Array.isArray(upNextSecondaryRes.value)
+        ? upNextSecondaryRes.value.map(normalizeSong).filter(Boolean)
+        : [],
+    ];
+
+    const freshSongs: any[] = [];
+    const seenSongs: any[] = [];
+    const seenIds = new Set<string>();
+
+    const maxLen = Math.max(...buckets.map((b) => b.length), 0);
+    for (let i = 0; i < maxLen; i++) {
+      for (const bucket of buckets) {
+        const song = bucket[i];
+        if (!song || !song.youtubeId || seenIds.has(song.youtubeId)) continue;
+        seenIds.add(song.youtubeId);
+        if (excludeSet.has(song.youtubeId)) {
+          seenSongs.push(song);
+        } else {
+          freshSongs.push(song);
+        }
+      }
+    }
+
+    const quickPicks = [...freshSongs, ...seenSongs].slice(0, 12);
+
+    const recommendedPlaylists =
+      playlistsRes.status === 'fulfilled' && Array.isArray(playlistsRes.value)
+        ? playlistsRes.value
+            .filter((pl: any) => pl?.playlistId && !excludePlaylistSet.has(String(pl.playlistId)))
+            .slice(0, 8)
+            .map((pl: any) => ({
+              id: pl.playlistId,
+              playlistId: pl.playlistId,
+              name: pl.name || 'Playlist',
+              artist: pl.artist?.name || 'YouTube Music',
+              artwork: pickHighResThumb(pl.thumbnails),
+            }))
+        : [];
+
+    const basisParts: string[] = [];
+    if (seedArtists.length > 0) {
+      basisParts.push(seedArtists.slice(0, 2).join(', '));
+    }
+    if (seedPlaylistTitles.length > 0) {
+      basisParts.push(`"${seedPlaylistTitles[0]}"`);
+    }
+    const basisLabel =
+      basisParts.length > 0
+        ? `Tailored to ${basisParts.join(' & ')}`
+        : 'Tailored to your recent listening';
+
+    res.json({ quickPicks, recommendedPlaylists, basisLabel });
+  } catch (err) {
+    res.status(502).json({ error: 'Failed to build personalized recommendations', detail: String(err) });
+  }
+});
+
 app.get('/api/ytm/search', async (req, res) => {
   const q = String(req.query.q || '').trim();
   if (!q) {
@@ -212,6 +370,198 @@ app.get('/api/ytm/playlist/:playlistId', async (req, res) => {
     });
   } catch (err) {
     res.status(502).json({ error: 'Failed to load YT Music playlist', detail: String(err) });
+  }
+});
+
+function buildYouTubeChannelPlaylistsUrl(rawInput: string): string | null {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return null;
+
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      const parts = parsed.pathname.split('/').filter(Boolean);
+      if (parts[0]?.startsWith('@')) {
+        return `https://www.youtube.com/${parts[0]}/playlists`;
+      }
+      if (parts[0] === 'channel' && parts[1]) {
+        return `https://www.youtube.com/channel/${parts[1]}/playlists`;
+      }
+      if ((parts[0] === 'c' || parts[0] === 'user') && parts[1]) {
+        return `https://www.youtube.com/${parts[0]}/${parts[1]}/playlists`;
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
+  if (trimmed.startsWith('@')) {
+    return `https://www.youtube.com/${encodeURIComponent(trimmed).replace('%40', '@')}/playlists`;
+  }
+  if (/^UC[a-zA-Z0-9_-]{18,}$/.test(trimmed)) {
+    return `https://www.youtube.com/channel/${trimmed}/playlists`;
+  }
+  return `https://www.youtube.com/@${encodeURIComponent(trimmed.replace(/^@/, ''))}/playlists`;
+}
+
+function extractYtInitialData(html: string): any | null {
+  const markers = ['var ytInitialData = ', 'window["ytInitialData"] = '];
+  for (const marker of markers) {
+    const idx = html.indexOf(marker);
+    if (idx === -1) continue;
+    const start = idx + marker.length;
+    const end = html.indexOf(';</script>', start);
+    if (end === -1) continue;
+    try {
+      return JSON.parse(html.slice(start, end));
+    } catch {
+      // try next marker
+    }
+  }
+  return null;
+}
+
+app.get('/api/ytm/channel', async (req, res) => {
+  const query = String(req.query.query || req.query.handle || '').trim();
+  const targetUrl = buildYouTubeChannelPlaylistsUrl(query);
+  if (!targetUrl) {
+    res.status(400).json({ error: 'Valid YouTube @handle or channel URL is required' });
+    return;
+  }
+
+  try {
+    const resp = await fetch(targetUrl, {
+      signal: AbortSignal.timeout(8000),
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+        'Accept-Language': 'en-US,en;q=0.9',
+      },
+    });
+    if (!resp.ok) {
+      res.status(404).json({ error: 'YouTube channel not found' });
+      return;
+    }
+
+    const html = await resp.text();
+    const initialData = extractYtInitialData(html);
+    if (!initialData) {
+      res.status(502).json({ error: 'Could not parse YouTube channel data' });
+      return;
+    }
+
+    const meta = initialData?.metadata?.channelMetadataRenderer;
+    if (!meta?.externalId && !meta?.title) {
+      res.status(404).json({ error: 'YouTube channel not found' });
+      return;
+    }
+
+    const vanity: string = meta.vanityChannelUrl || '';
+    const handleMatch = vanity.match(/(@[^/?#]+)/);
+    const customUrl = handleMatch ? handleMatch[1] : undefined;
+    const avatarThumbs = Array.isArray(meta.avatar?.thumbnails) ? meta.avatar.thumbnails : [];
+    const avatar = avatarThumbs[avatarThumbs.length - 1]?.url || '';
+
+    const seen = new Set<string>();
+    const playlists: Array<{
+      id: string;
+      title: string;
+      description: string;
+      artwork: string;
+      itemCount: number;
+      privacyStatus: string;
+    }> = [];
+
+    const walk = (node: any) => {
+      if (!node || typeof node !== 'object') return;
+
+      const lockup = node.lockupViewModel;
+      if (lockup?.contentType === 'LOCKUP_CONTENT_TYPE_PLAYLIST' && lockup?.contentId) {
+        const id = String(lockup.contentId);
+        if (!seen.has(id)) {
+          seen.add(id);
+          const title =
+            lockup.metadata?.lockupMetadataViewModel?.title?.content || 'YouTube Playlist';
+          const thumbSources =
+            lockup.contentImage?.collectionThumbnailViewModel?.primaryThumbnail
+              ?.thumbnailViewModel?.image?.sources || [];
+          const artwork = thumbSources[thumbSources.length - 1]?.url || avatar || '';
+          const overlays =
+            lockup.contentImage?.collectionThumbnailViewModel?.primaryThumbnail
+              ?.thumbnailViewModel?.overlays || [];
+          let itemCount = 0;
+          for (const ov of overlays) {
+            const badges = ov?.thumbnailOverlayBadgeViewModel?.thumbnailBadges || [];
+            for (const b of badges) {
+              const txt = String(b?.thumbnailBadgeViewModel?.text || '');
+              const num = parseInt(txt.replace(/[^\d]/g, ''), 10);
+              if (Number.isFinite(num) && num > 0) {
+                itemCount = num;
+                break;
+              }
+            }
+            if (itemCount > 0) break;
+          }
+          playlists.push({
+            id,
+            title,
+            description: `Public playlist on ${meta.title || 'YouTube'}`,
+            artwork,
+            itemCount,
+            privacyStatus: 'public',
+          });
+        }
+      }
+
+      const gridPl = node.gridPlaylistRenderer || node.playlistRenderer;
+      if (gridPl?.playlistId) {
+        const id = String(gridPl.playlistId);
+        if (!seen.has(id)) {
+          seen.add(id);
+          const title =
+            gridPl.title?.simpleText ||
+            gridPl.title?.runs?.map((r: any) => r.text).join('') ||
+            'YouTube Playlist';
+          const thumbList =
+            gridPl.thumbnail?.thumbnails || gridPl.thumbnails?.[0]?.thumbnails || [];
+          const artwork = thumbList[thumbList.length - 1]?.url || avatar || '';
+          const countText =
+            gridPl.videoCountShortText?.simpleText ||
+            gridPl.videoCountText?.runs?.map((r: any) => r.text).join('') ||
+            '0';
+          const itemCount = parseInt(String(countText).replace(/[^\d]/g, ''), 10) || 0;
+          playlists.push({
+            id,
+            title,
+            description: `Public playlist on ${meta.title || 'YouTube'}`,
+            artwork,
+            itemCount,
+            privacyStatus: 'public',
+          });
+        }
+      }
+
+      for (const val of Object.values(node)) {
+        if (val && typeof val === 'object') {
+          walk(val);
+        }
+      }
+    };
+
+    walk(initialData);
+
+    res.json({
+      channel: {
+        id: meta.externalId || customUrl || query,
+        title: meta.title || customUrl || 'YouTube Channel',
+        customUrl,
+        avatar,
+      },
+      playlists,
+    });
+  } catch (err) {
+    res.status(502).json({ error: 'Failed to fetch YouTube channel', detail: String(err) });
   }
 });
 
@@ -690,6 +1040,429 @@ app.get('/api/download-project', (_req, res) => {
   } catch (err) {
     res.status(500).json({ error: 'Failed to package ZIP archive', detail: String(err) });
   }
+});
+
+// Pure-Node Discord Rich Presence IPC Manager ("Amerta's")
+const DISCORD_RPC_TITLE = "Amerta's";
+const DEFAULT_DISCORD_SMALL_IMAGE = 'https://music.youtube.com/img/favicon_144.png';
+const DISCORD_CONFIG_PATH = path.join(__dirname, '.ytm-discord-rpc.json');
+
+interface DiscordTrackPayload {
+  title: string;
+  artist: string;
+  album?: string;
+  artwork?: string;
+  duration: number;
+  currentTime: number;
+  isPlaying: boolean;
+  youtubeId?: string;
+}
+
+type DiscordRpcConnectionState =
+  | 'disabled'
+  | 'needs_client_id'
+  | 'waiting_for_discord'
+  | 'connecting'
+  | 'connected'
+  | 'error';
+
+class DiscordIpcManager {
+  enabled = true;
+  clientId = (process.env.DISCORD_CLIENT_ID || '').trim();
+  smallImage = DEFAULT_DISCORD_SMALL_IMAGE;
+  status: DiscordRpcConnectionState = 'needs_client_id';
+  discordUser: string | null = null;
+  lastError: string | null = null;
+  currentTrack: DiscordTrackPayload | null = null;
+
+  private socket: net.Socket | null = null;
+  private handshakeComplete = false;
+  private recvBuffer = Buffer.alloc(0);
+  private reconnectTimer: NodeJS.Timeout | null = null;
+
+  constructor() {
+    this.loadPersistedConfig();
+    this.updateDerivedStatus();
+  }
+
+  private loadPersistedConfig() {
+    try {
+      if (fs.existsSync(DISCORD_CONFIG_PATH)) {
+        const parsed = JSON.parse(fs.readFileSync(DISCORD_CONFIG_PATH, 'utf8'));
+        if (typeof parsed.enabled === 'boolean') this.enabled = parsed.enabled;
+        if (typeof parsed.clientId === 'string' && parsed.clientId.trim()) {
+          this.clientId = parsed.clientId.trim();
+        }
+        if (typeof parsed.smallImage === 'string') {
+          this.smallImage = parsed.smallImage.trim();
+        }
+      }
+    } catch {
+      // ignore invalid config
+    }
+  }
+
+  private savePersistedConfig() {
+    try {
+      fs.writeFileSync(
+        DISCORD_CONFIG_PATH,
+        JSON.stringify(
+          { enabled: this.enabled, clientId: this.clientId, smallImage: this.smallImage },
+          null,
+          2
+        ),
+        'utf8'
+      );
+    } catch {
+      // ignore read-only fs errors
+    }
+  }
+
+  private updateDerivedStatus() {
+    if (!this.enabled) {
+      this.status = 'disabled';
+    } else if (!this.clientId) {
+      this.status = 'needs_client_id';
+    } else if (!this.socket) {
+      this.status = 'waiting_for_discord';
+    }
+  }
+
+  private encodeFrame(op: number, payload: unknown): Buffer {
+    const body = Buffer.from(JSON.stringify(payload), 'utf8');
+    const frame = Buffer.alloc(8 + body.length);
+    frame.writeUInt32LE(op, 0);
+    frame.writeUInt32LE(body.length, 4);
+    body.copy(frame, 8);
+    return frame;
+  }
+
+  private sendFrame(op: number, payload: unknown): boolean {
+    if (!this.socket || this.socket.destroyed) return false;
+    try {
+      this.socket.write(this.encodeFrame(op, payload));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private getPipeCandidates(): string[] {
+    const candidates: string[] = [];
+    if (process.platform === 'win32') {
+      for (let i = 0; i < 10; i++) {
+        candidates.push(`\\\\.\\pipe\\discord-ipc-${i}`);
+      }
+    } else {
+      const dirs = [
+        process.env.XDG_RUNTIME_DIR,
+        process.env.TMPDIR,
+        process.env.TMP,
+        process.env.TEMP,
+        '/tmp',
+      ].filter((d): d is string => Boolean(d));
+      for (const dir of dirs) {
+        for (let i = 0; i < 10; i++) {
+          candidates.push(path.join(dir, `discord-ipc-${i}`));
+        }
+      }
+    }
+    return candidates;
+  }
+
+  private disconnect(nextState?: DiscordRpcConnectionState) {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.socket) {
+      try {
+        if (this.handshakeComplete) {
+          this.sendFrame(1, {
+            cmd: 'SET_ACTIVITY',
+            args: { pid: process.pid, activity: null },
+            nonce: crypto.randomUUID(),
+          });
+        }
+        this.socket.destroy();
+      } catch {
+        // ignore
+      }
+      this.socket = null;
+    }
+    this.handshakeComplete = false;
+    this.discordUser = null;
+    this.recvBuffer = Buffer.alloc(0);
+    if (nextState) {
+      this.status = nextState;
+    } else {
+      this.updateDerivedStatus();
+    }
+  }
+
+  private scheduleReconnect() {
+    if (!this.enabled || !this.clientId || this.reconnectTimer) return;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      void this.ensureConnected();
+    }, 8000);
+  }
+
+  async ensureConnected(): Promise<void> {
+    if (!this.enabled) {
+      this.disconnect('disabled');
+      return;
+    }
+    if (!this.clientId) {
+      this.disconnect('needs_client_id');
+      return;
+    }
+    if (this.socket && !this.socket.destroyed) return;
+
+    this.status = 'connecting';
+    this.lastError = null;
+    const pipes = this.getPipeCandidates();
+
+    for (const pipePath of pipes) {
+      const connected = await new Promise<net.Socket | null>((resolve) => {
+        const sock = net.connect(pipePath);
+        const timeout = setTimeout(() => {
+          sock.destroy();
+          resolve(null);
+        }, 400);
+        sock.once('connect', () => {
+          clearTimeout(timeout);
+          resolve(sock);
+        });
+        sock.once('error', () => {
+          clearTimeout(timeout);
+          sock.destroy();
+          resolve(null);
+        });
+      });
+
+      if (connected) {
+        this.attachSocket(connected);
+        return;
+      }
+    }
+
+    this.status = 'waiting_for_discord';
+    this.lastError = 'Discord Desktop tidak terdeteksi di perangkat ini.';
+    this.scheduleReconnect();
+  }
+
+  private attachSocket(sock: net.Socket) {
+    this.socket = sock;
+    this.handshakeComplete = false;
+    this.recvBuffer = Buffer.alloc(0);
+
+    sock.on('data', (chunk) => {
+      this.recvBuffer = Buffer.concat([this.recvBuffer, chunk]);
+      while (this.recvBuffer.length >= 8) {
+        const op = this.recvBuffer.readUInt32LE(0);
+        const len = this.recvBuffer.readUInt32LE(4);
+        if (this.recvBuffer.length < 8 + len) break;
+        const bodyBuf = this.recvBuffer.subarray(8, 8 + len);
+        this.recvBuffer = this.recvBuffer.subarray(8 + len);
+        this.handleIncomingFrame(op, bodyBuf);
+      }
+    });
+
+    sock.on('error', (err) => {
+      this.lastError = err.message;
+    });
+
+    sock.on('close', () => {
+      const wasConnected = this.handshakeComplete;
+      this.socket = null;
+      this.handshakeComplete = false;
+      this.discordUser = null;
+      if (!this.enabled) {
+        this.status = 'disabled';
+      } else if (!this.clientId) {
+        this.status = 'needs_client_id';
+      } else {
+        this.status = 'waiting_for_discord';
+        if (!wasConnected && !this.lastError) {
+          this.lastError = 'Handshake ditolak Discord — pastikan Application ID valid.';
+        }
+        this.scheduleReconnect();
+      }
+    });
+
+    // OP_HANDSHAKE = 0
+    this.sendFrame(0, { v: 1, client_id: this.clientId });
+  }
+
+  private handleIncomingFrame(op: number, bodyBuf: Buffer) {
+    if (op === 2) {
+      this.socket?.destroy();
+      return;
+    }
+    if (op === 3) {
+      this.sendFrame(4, {});
+      return;
+    }
+    try {
+      const msg = JSON.parse(bodyBuf.toString('utf8'));
+      if (msg?.cmd === 'DISPATCH' && msg?.evt === 'READY') {
+        this.handshakeComplete = true;
+        this.status = 'connected';
+        this.lastError = null;
+        const u = msg?.data?.user;
+        this.discordUser = u?.global_name || u?.username || 'Discord User';
+        if (this.currentTrack) {
+          this.pushActivity(this.currentTrack);
+        }
+      } else if (msg?.evt === 'ERROR') {
+        this.lastError = msg?.data?.message || 'Discord RPC error';
+        if (msg?.cmd === 'SET_ACTIVITY' && this.currentTrack) {
+          this.pushActivity(this.currentTrack, true);
+        }
+      }
+    } catch {
+      // ignore malformed frame
+    }
+  }
+
+  private pushActivity(track: DiscordTrackPayload | null, safeFallback = false) {
+    if (!this.enabled || !this.handshakeComplete || !this.socket) return;
+
+    if (!track) {
+      this.sendFrame(1, {
+        cmd: 'SET_ACTIVITY',
+        args: { pid: process.pid, activity: null },
+        nonce: crypto.randomUUID(),
+      });
+      return;
+    }
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const posSec = Math.max(0, Math.floor(track.currentTime || 0));
+    const durSec = Math.max(posSec + 1, Math.floor(track.duration || 210));
+    const artwork =
+      track.artwork && /^https?:\/\//i.test(track.artwork) ? track.artwork : undefined;
+
+    const activity: Record<string, unknown> = {
+      details: (track.title || 'Unknown Track').slice(0, 128),
+      state: `by ${track.artist || 'YT Music Artist'}`.slice(0, 128),
+      instance: false,
+      assets: {
+        ...(artwork ? { large_image: artwork } : {}),
+        large_text: (track.album || DISCORD_RPC_TITLE).slice(0, 128),
+        ...(this.smallImage ? { small_image: this.smallImage } : {}),
+        small_text: track.isPlaying
+          ? `${DISCORD_RPC_TITLE} · Playing`
+          : `${DISCORD_RPC_TITLE} · Paused`,
+      },
+    };
+
+    if (track.isPlaying) {
+      activity.timestamps = {
+        start: nowSec - posSec,
+        end: nowSec - posSec + durSec,
+      };
+    }
+
+    if (!safeFallback) {
+      activity.type = 2; // Listening
+      activity.name = DISCORD_RPC_TITLE;
+      if (track.youtubeId) {
+        activity.buttons = [
+          {
+            label: 'Listen on YT Music',
+            url: `https://music.youtube.com/watch?v=${track.youtubeId}`,
+          },
+        ];
+      }
+    }
+
+    this.sendFrame(1, {
+      cmd: 'SET_ACTIVITY',
+      args: { pid: process.pid, activity },
+      nonce: crypto.randomUUID(),
+    });
+  }
+
+  async configure(opts: { enabled?: boolean; clientId?: string; smallImage?: string }) {
+    if (typeof opts.enabled === 'boolean') {
+      this.enabled = opts.enabled;
+    }
+    if (typeof opts.clientId === 'string') {
+      const cleaned = opts.clientId.trim();
+      if (cleaned !== this.clientId) {
+        this.clientId = cleaned;
+        this.disconnect();
+      }
+    }
+    if (typeof opts.smallImage === 'string') {
+      this.smallImage = opts.smallImage.trim();
+    }
+    this.savePersistedConfig();
+
+    if (!this.enabled) {
+      this.disconnect('disabled');
+      return;
+    }
+    if (!this.clientId) {
+      this.disconnect('needs_client_id');
+      return;
+    }
+    await this.ensureConnected();
+    if (this.handshakeComplete && this.currentTrack) {
+      this.pushActivity(this.currentTrack);
+    }
+  }
+
+  async setActivity(track: DiscordTrackPayload | null) {
+    this.currentTrack = track;
+    if (!this.enabled || !this.clientId) {
+      this.updateDerivedStatus();
+      return;
+    }
+    if (!this.handshakeComplete) {
+      await this.ensureConnected();
+    }
+    this.pushActivity(track);
+  }
+
+  getStatus() {
+    this.updateDerivedStatus();
+    return {
+      enabled: this.enabled,
+      clientId: this.clientId,
+      smallImage: this.smallImage,
+      hasClientId: Boolean(this.clientId),
+      status: this.status,
+      discordUser: this.discordUser,
+      lastError: this.lastError,
+      activityTitle: DISCORD_RPC_TITLE,
+      currentTrack: this.currentTrack,
+    };
+  }
+}
+
+const discordRpc = new DiscordIpcManager();
+
+app.get('/api/discord-rpc/status', (_req, res) => {
+  res.json(discordRpc.getStatus());
+});
+
+app.post('/api/discord-rpc/config', async (req, res) => {
+  const { enabled, clientId, smallImage } = req.body || {};
+  await discordRpc.configure({
+    enabled: typeof enabled === 'boolean' ? enabled : undefined,
+    clientId: typeof clientId === 'string' ? clientId : undefined,
+    smallImage: typeof smallImage === 'string' ? smallImage : undefined,
+  });
+  res.json(discordRpc.getStatus());
+});
+
+app.post('/api/discord-rpc/activity', async (req, res) => {
+  const { track } = req.body || {};
+  await discordRpc.setActivity(track || null);
+  res.json(discordRpc.getStatus());
 });
 
 async function startServer() {

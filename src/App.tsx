@@ -2,6 +2,7 @@ import { DragEvent, useCallback, useEffect, useMemo, useRef, useState } from 're
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   Disc3,
+  ExternalLink,
   Heart,
   Link2,
   LogIn,
@@ -18,6 +19,7 @@ import {
 import { audioEngine } from './audio/audioEngine';
 import { AlbumArtwork } from './components/AlbumArtwork';
 import { NewPlaylistModal, ShortcutsModal, WindowsInstallModal } from './components/Dialogs';
+import { DiscordRpcModal, type DiscordRpcStatusInfo } from './components/DiscordRpcModal';
 import { MiniPlayer } from './components/MiniPlayer';
 import { NowPlayingView } from './components/NowPlayingView';
 import { PlayerBar } from './components/PlayerBar';
@@ -29,8 +31,8 @@ import {
   DEFAULT_ARTWORKS,
   EQ_PRESETS,
   INITIAL_EQ_BANDS,
-  INITIAL_PLAYLISTS,
   INITIAL_TRACKS,
+  LEGACY_DEFAULT_PLAYLIST_IDS,
   extractYouTubeVideoId,
   formatTime,
 } from './data/catalog';
@@ -51,16 +53,24 @@ import {
   updatePlaylistInCloud,
 } from './firebase';
 import {
+  YOUTUBE_DATA_API_ENABLE_URL,
   YouTubeAuthExpiredError,
   type YouTubeChannelProfile,
+  YouTubeSyncDetailedError,
   type YouTubeSyncedPlaylist,
   extractYouTubePlaylistId,
   fetchUserYouTubeChannel,
   fetchUserYouTubeLikedTracks,
   fetchUserYouTubePlaylists,
   fetchYouTubePlaylistTracks,
+  syncPublicYouTubeChannel,
 } from './services/youtubeSync';
 import { useOnlineStatus, usePWAInstall } from './hooks/usePWAInstall';
+import {
+  DEFAULT_ACCENT_COLOR,
+  applyAccentColor,
+  normalizeHexColor,
+} from './utils/accentColor';
 import {
   ClientView,
   EqBand,
@@ -104,8 +114,19 @@ interface YtmSearchPlaylist {
 
 const MOOD_TABS: MoodCategory[] = ['All', 'Focus', 'Late Night', 'Energize', 'Chill', 'Workout'];
 
+function getSafeAccountLabel(
+  firebaseUser: User | null,
+  channel: YouTubeChannelProfile | null
+): string {
+  if (channel?.title?.trim()) return channel.title.trim();
+  const rawName = firebaseUser?.displayName?.trim() || '';
+  if (rawName && !rawName.includes('@')) return rawName;
+  return 'YT Music Listener';
+}
+
 const STORAGE_KEYS = {
   theme: 'ytm_win11_theme',
+  accentColor: 'ytm_win11_accent_color',
   liked: 'ytm_win11_liked',
   playlists: 'ytm_win11_playlists',
   recent: 'ytm_win11_recent',
@@ -143,10 +164,15 @@ export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [isAuthBusy, setIsAuthBusy] = useState(false);
 
-  // Theme (Windows 11 Dark Mica default)
+  // Theme & Accent Color (Windows 11 Dark Mica + Rose default)
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     const saved = localStorage.getItem(STORAGE_KEYS.theme);
     return saved === 'light' ? 'light' : 'dark';
+  });
+
+  const [accentColor, setAccentColor] = useState<string>(() => {
+    const saved = localStorage.getItem(STORAGE_KEYS.accentColor);
+    return saved ? normalizeHexColor(saved) : DEFAULT_ACCENT_COLOR;
   });
 
   useEffect(() => {
@@ -158,6 +184,12 @@ export default function App() {
     }
     localStorage.setItem(STORAGE_KEYS.theme, theme);
   }, [theme]);
+
+  useEffect(() => {
+    const normalized = normalizeHexColor(accentColor);
+    applyAccentColor(normalized);
+    localStorage.setItem(STORAGE_KEYS.accentColor, normalized);
+  }, [accentColor]);
 
   // Tracks registry (merges initial offline synth tracks + fetched YT Music tracks + local files)
   const [tracks, setTracks] = useState<Track[]>(() => {
@@ -205,12 +237,14 @@ export default function App() {
       const saved = localStorage.getItem(STORAGE_KEYS.playlists);
       if (saved) {
         const parsed = JSON.parse(saved) as Playlist[];
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed)) {
+          return parsed.filter((p) => p && !LEGACY_DEFAULT_PLAYLIST_IDS.has(p.id));
+        }
       }
     } catch {
       // ignore
     }
-    return INITIAL_PLAYLISTS;
+    return [];
   });
 
   const [likedIds, setLikedIds] = useState<string[]>(() => {
@@ -245,9 +279,14 @@ export default function App() {
     localStorage.setItem(STORAGE_KEYS.recent, JSON.stringify(recentIds));
   }, [recentIds]);
 
-  // Live YT Music Home & Search State
+  // Live YT Music Home, Personalized Recommendations & Search State
   const [ytmHomeSections, setYtmHomeSections] = useState<YtmHomeSection[]>([]);
-  const [ytmQuickPicks, setYtmQuickPicks] = useState<Track[]>([]);
+  const [ytmHomeQuickPicks, setYtmHomeQuickPicks] = useState<Track[]>([]);
+  const [ytmMoodQuickPicks, setYtmMoodQuickPicks] = useState<Track[]>([]);
+  const [ytmRecommendedPlaylists, setYtmRecommendedPlaylists] = useState<YtmSearchPlaylist[]>([]);
+  const [recommendationBasis, setRecommendationBasis] = useState<string | null>(null);
+  const [isRefreshingRecommendations, setIsRefreshingRecommendations] = useState(false);
+  const [recommendationRefreshNonce, setRecommendationRefreshNonce] = useState(0);
   const [isLoadingHome, setIsLoadingHome] = useState(true);
 
   const [ytmSearchSongs, setYtmSearchSongs] = useState<Track[]>([]);
@@ -269,7 +308,11 @@ export default function App() {
   const [ytLikedTracks, setYtLikedTracks] = useState<Track[]>([]);
   const [isSyncingYouTube, setIsSyncingYouTube] = useState(false);
   const [hasYouTubeToken, setHasYouTubeToken] = useState(false);
+  const [ytDataApiConnected, setYtDataApiConnected] = useState(false);
   const [ytSyncError, setYtSyncError] = useState<string | null>(null);
+  const [ytSyncErrorReason, setYtSyncErrorReason] = useState<string | null>(null);
+  const [ytChannelHandleInput, setYtChannelHandleInput] = useState('');
+  const [isSyncingPublicChannel, setIsSyncingPublicChannel] = useState(false);
   const [ytPlaylistUrlInput, setYtPlaylistUrlInput] = useState('');
   const [isImportingYtPlaylist, setIsImportingYtPlaylist] = useState(false);
 
@@ -293,6 +336,16 @@ export default function App() {
   const [newPlaylistOpen, setNewPlaylistOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [installModalOpen, setInstallModalOpen] = useState(false);
+  const [discordRpcOpen, setDiscordRpcOpen] = useState(false);
+  const [discordRpcStatus, setDiscordRpcStatus] = useState<DiscordRpcStatusInfo>({
+    enabled: true,
+    clientId: '',
+    hasClientId: false,
+    status: 'needs_client_id',
+    discordUser: null,
+    lastError: null,
+    activityTitle: "Amerta's",
+  });
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
 
@@ -304,26 +357,31 @@ export default function App() {
     const unsub = onAuthStateChanged(auth, (firebaseUser) => {
       setUser(firebaseUser);
       setAuthReady(true);
+      const cacheKey = firebaseUser
+        ? `ytm_win11_yt_cache_${firebaseUser.uid}`
+        : 'ytm_win11_yt_public_cache';
       if (firebaseUser) {
         void syncUserProfile(firebaseUser, theme).catch(() => {});
-        try {
-          const cached = localStorage.getItem(`ytm_win11_yt_cache_${firebaseUser.uid}`);
-          if (cached) {
-            const parsed = JSON.parse(cached) as {
-              channel?: YouTubeChannelProfile | null;
-              playlists?: YouTubeSyncedPlaylist[];
-              liked?: Track[];
-            };
-            if (parsed.channel) setYtChannel(parsed.channel);
-            if (Array.isArray(parsed.playlists)) setYtAccountPlaylists(parsed.playlists);
-            if (Array.isArray(parsed.liked)) {
-              setYtLikedTracks(parsed.liked);
-              mergeTracks(parsed.liked);
-            }
+      }
+      try {
+        const cached =
+          localStorage.getItem(cacheKey) ||
+          (firebaseUser ? localStorage.getItem('ytm_win11_yt_public_cache') : null);
+        if (cached) {
+          const parsed = JSON.parse(cached) as {
+            channel?: YouTubeChannelProfile | null;
+            playlists?: YouTubeSyncedPlaylist[];
+            liked?: Track[];
+          };
+          if (parsed.channel) setYtChannel(parsed.channel);
+          if (Array.isArray(parsed.playlists)) setYtAccountPlaylists(parsed.playlists);
+          if (Array.isArray(parsed.liked)) {
+            setYtLikedTracks(parsed.liked);
+            mergeTracks(parsed.liked);
           }
-        } catch {
-          // ignore cache parse errors
         }
+      } catch {
+        // ignore cache parse errors
       }
     });
     return () => unsub();
@@ -337,12 +395,12 @@ export default function App() {
         setLikedIds(ids);
       },
       onPlaylistsChange: (cloudPlaylists) => {
-        setPlaylists((prev) => {
-          const curated = INITIAL_PLAYLISTS.filter(
-            (init) => !cloudPlaylists.some((cp) => cp.id === init.id)
-          );
-          return cloudPlaylists.length > 0 ? [...cloudPlaylists, ...curated] : prev;
-        });
+        const cleaned = cloudPlaylists.filter((cp) => !LEGACY_DEFAULT_PLAYLIST_IDS.has(cp.id));
+        setPlaylists((prev) =>
+          cleaned.length > 0
+            ? cleaned
+            : prev.filter((p) => !LEGACY_DEFAULT_PLAYLIST_IDS.has(p.id))
+        );
       },
       onRecentChange: (cloudTracks, ids) => {
         mergeTracks(cloudTracks);
@@ -356,6 +414,7 @@ export default function App() {
     async (accessToken: string, silent = false, targetUid?: string) => {
       setIsSyncingYouTube(true);
       setYtSyncError(null);
+      setYtSyncErrorReason(null);
       try {
         const [channelRes, playlistsRes] = await Promise.all([
           fetchUserYouTubeChannel(accessToken),
@@ -367,9 +426,17 @@ export default function App() {
         );
 
         setYtChannel(channelRes);
-        setYtAccountPlaylists(playlistsRes);
+        setYtAccountPlaylists((prev) => {
+          const imported = prev.filter((p) => p.privacyStatus === 'imported');
+          const merged = [...playlistsRes];
+          for (const imp of imported) {
+            if (!merged.some((m) => m.id === imp.id)) merged.push(imp);
+          }
+          return merged;
+        });
         setYtLikedTracks(likedRes);
         setHasYouTubeToken(true);
+        setYtDataApiConnected(true);
         if (likedRes.length > 0) {
           mergeTracks(likedRes);
         }
@@ -392,7 +459,7 @@ export default function App() {
 
         if (!channelRes) {
           setYtSyncError(
-            'Akun Google ini belum memiliki Channel YouTube. Klik "Switch YouTube Channel" untuk memilih Brand Account / akun YouTube Anda.'
+            'Akun Google ini belum memiliki Channel YouTube. Klik "Switch YouTube Channel" atau tautkan @handle channel di bawah.'
           );
         } else if (!silent) {
           showToast(
@@ -400,22 +467,70 @@ export default function App() {
           );
         }
       } catch (err) {
+        setYtDataApiConnected(false);
         if (err instanceof YouTubeAuthExpiredError) {
           clearYouTubeAccessToken();
           setHasYouTubeToken(false);
           setYtSyncError('Sesi izin YouTube berakhir. Klik Sync atau Switch YouTube Channel.');
+          setYtSyncErrorReason('expired');
         } else {
+          const reason = err instanceof YouTubeSyncDetailedError ? err.reason : 'unknown';
           const msg = err instanceof Error ? err.message : 'Failed to sync YouTube account';
           setYtSyncError(msg);
+          setYtSyncErrorReason(reason);
+
+          // If Data API v3 is not enabled yet, refresh public channel playlists if a handle was linked
+          if (reason === 'accessNotConfigured' && (ytChannel?.customUrl || ytChannel?.id)) {
+            try {
+              const pub = await syncPublicYouTubeChannel(ytChannel.customUrl || ytChannel.id);
+              setYtChannel(pub.channel);
+              setYtAccountPlaylists((prev) => {
+                const imported = prev.filter((p) => p.privacyStatus === 'imported');
+                const merged = [...pub.playlists];
+                for (const imp of imported) {
+                  if (!merged.some((m) => m.id === imp.id)) merged.push(imp);
+                }
+                const cacheUid = targetUid || auth.currentUser?.uid;
+                const cacheKey = cacheUid
+                  ? `ytm_win11_yt_cache_${cacheUid}`
+                  : 'ytm_win11_yt_public_cache';
+                try {
+                  localStorage.setItem(
+                    cacheKey,
+                    JSON.stringify({
+                      channel: pub.channel,
+                      playlists: merged,
+                      liked: ytLikedTracks.slice(0, 35),
+                    })
+                  );
+                } catch {
+                  // ignore
+                }
+                return merged;
+              });
+            } catch {
+              // ignore silent fallback failure
+            }
+          }
+
           if (!silent) {
-            showToast('Could not read YouTube playlists — see details in Library → YouTube Account');
+            if (reason === 'accessNotConfigured') {
+              if (!ytChannel) {
+                setLibraryTab('youtube');
+                setHistory((prev) => [...prev.slice(0, historyIdx + 1), { view: 'library', playlistId: null }]);
+                setHistoryIdx((idx) => idx + 1);
+              }
+              showToast('YouTube Data API v3 belum aktif di project gen-lang-client-0934503417');
+            } else {
+              showToast('Could not read YouTube playlists — see details in Library → YouTube Account');
+            }
           }
         }
       } finally {
         setIsSyncingYouTube(false);
       }
     },
-    [mergeTracks, showToast]
+    [historyIdx, mergeTracks, showToast, ytChannel, ytLikedTracks]
   );
 
   const handleAuthPopup = useCallback(
@@ -431,7 +546,7 @@ export default function App() {
           setHasYouTubeToken(true);
           void runYouTubeSync(accessToken, false, signedInUser.uid);
         } else {
-          showToast(`Signed in as ${signedInUser.displayName || signedInUser.email}`);
+          showToast(`Signed in as ${getSafeAccountLabel(signedInUser, ytChannel)}`);
         }
       } catch (err) {
         console.error('Sign-In error:', err);
@@ -456,7 +571,7 @@ export default function App() {
         setIsAuthBusy(false);
       }
     },
-    [theme, showToast, runYouTubeSync]
+    [theme, showToast, runYouTubeSync, ytChannel]
   );
 
   const handleSignIn = useCallback(() => handleAuthPopup(false), [handleAuthPopup]);
@@ -468,8 +583,93 @@ export default function App() {
       await runYouTubeSync(existingToken, false);
       return;
     }
+    if (ytChannel?.customUrl || ytChannel?.id) {
+      setIsSyncingPublicChannel(true);
+      setYtSyncError(null);
+      setYtSyncErrorReason(null);
+      try {
+        const pub = await syncPublicYouTubeChannel(ytChannel.customUrl || ytChannel.id);
+        setYtChannel(pub.channel);
+        setYtAccountPlaylists((prev) => {
+          const imported = prev.filter((p) => p.privacyStatus === 'imported');
+          const merged = [...pub.playlists];
+          for (const imp of imported) {
+            if (!merged.some((m) => m.id === imp.id)) merged.push(imp);
+          }
+          const cacheKey = user ? `ytm_win11_yt_cache_${user.uid}` : 'ytm_win11_yt_public_cache';
+          try {
+            localStorage.setItem(
+              cacheKey,
+              JSON.stringify({
+                channel: pub.channel,
+                playlists: merged,
+                liked: ytLikedTracks.slice(0, 35),
+              })
+            );
+          } catch {
+            // ignore
+          }
+          return merged;
+        });
+        showToast(`Synced ${pub.channel.title} (${pub.playlists.length} public playlists)`);
+        return;
+      } catch {
+        // fall through to OAuth prompt
+      } finally {
+        setIsSyncingPublicChannel(false);
+      }
+    }
     await handleAuthPopup(true);
-  }, [runYouTubeSync, handleAuthPopup]);
+  }, [runYouTubeSync, handleAuthPopup, ytChannel, user, ytLikedTracks, showToast]);
+
+  const handleSyncPublicChannel = useCallback(
+    async (rawQuery: string) => {
+      const cleaned = rawQuery.trim();
+      if (!cleaned) {
+        showToast('Masukkan @handle atau link channel YouTube Anda');
+        return;
+      }
+      setIsSyncingPublicChannel(true);
+      setYtSyncError(null);
+      setYtSyncErrorReason(null);
+      try {
+        const { channel, playlists: publicPlaylists } = await syncPublicYouTubeChannel(cleaned);
+        setYtChannel(channel);
+        setYtAccountPlaylists((prev) => {
+          const imported = prev.filter((p) => p.privacyStatus === 'imported');
+          const merged = [...publicPlaylists];
+          for (const imp of imported) {
+            if (!merged.some((m) => m.id === imp.id)) merged.push(imp);
+          }
+          const cacheKey = user ? `ytm_win11_yt_cache_${user.uid}` : 'ytm_win11_yt_public_cache';
+          try {
+            localStorage.setItem(
+              cacheKey,
+              JSON.stringify({
+                channel,
+                playlists: merged,
+                liked: ytLikedTracks.slice(0, 35),
+              })
+            );
+          } catch {
+            // ignore
+          }
+          return merged;
+        });
+        setYtChannelHandleInput('');
+        showToast(
+          `Channel synced: ${channel.title} (${publicPlaylists.length} public playlists)`
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Channel YouTube tidak ditemukan';
+        setYtSyncError(msg);
+        showToast(msg);
+      } finally {
+        setIsSyncingPublicChannel(false);
+      }
+    },
+    [showToast, user, ytLikedTracks]
+  );
 
   const handleImportYouTubePlaylist = useCallback(
     async (rawInput: string) => {
@@ -501,19 +701,18 @@ export default function App() {
         };
         setYtAccountPlaylists((prev) => {
           const next = [importedPl, ...prev.filter((p) => p.id !== playlistId)];
-          if (user) {
-            try {
-              localStorage.setItem(
-                `ytm_win11_yt_cache_${user.uid}`,
-                JSON.stringify({
-                  channel: ytChannel,
-                  playlists: next,
-                  liked: ytLikedTracks.slice(0, 35),
-                })
-              );
-            } catch {
-              // ignore
-            }
+          const cacheKey = user ? `ytm_win11_yt_cache_${user.uid}` : 'ytm_win11_yt_public_cache';
+          try {
+            localStorage.setItem(
+              cacheKey,
+              JSON.stringify({
+                channel: ytChannel,
+                playlists: next,
+                liked: ytLikedTracks.slice(0, 35),
+              })
+            );
+          } catch {
+            // ignore
           }
           return next;
         });
@@ -535,11 +734,14 @@ export default function App() {
       if (uid) {
         localStorage.removeItem(`ytm_win11_yt_cache_${uid}`);
       }
+      localStorage.removeItem('ytm_win11_yt_public_cache');
       setHasYouTubeToken(false);
+      setYtDataApiConnected(false);
       setYtChannel(null);
       setYtAccountPlaylists([]);
       setYtLikedTracks([]);
       setYtSyncError(null);
+      setYtSyncErrorReason(null);
       showToast('Signed out');
     } catch {
       showToast('Could not sign out');
@@ -603,6 +805,168 @@ export default function App() {
     [tracks, currentTrackId]
   );
 
+  // Discord Rich Presence ("Awan's Yt Music") sync & config
+  const lastDiscordSyncRef = useRef<{
+    trackId: string | null;
+    isPlaying: boolean;
+    sentAt: number;
+    timeAtSend: number;
+  }>({ trackId: null, isPlaying: false, sentAt: 0, timeAtSend: 0 });
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const savedRaw = localStorage.getItem('ytm_win11_discord_rpc');
+        if (savedRaw) {
+          const saved = JSON.parse(savedRaw) as {
+            enabled?: boolean;
+            clientId?: string;
+            smallImage?: string;
+          };
+          const res = await fetch('/api/discord-rpc/config', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              enabled: typeof saved.enabled === 'boolean' ? saved.enabled : true,
+              clientId: typeof saved.clientId === 'string' ? saved.clientId : '',
+              ...(typeof saved.smallImage === 'string' ? { smallImage: saved.smallImage } : {}),
+            }),
+          });
+          if (res.ok && !cancelled) {
+            setDiscordRpcStatus(await res.json());
+            return;
+          }
+        }
+        const statusRes = await fetch('/api/discord-rpc/status');
+        if (statusRes.ok && !cancelled) {
+          setDiscordRpcStatus(await statusRes.json());
+        }
+      } catch {
+        // ignore
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!discordRpcOpen) return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const res = await fetch('/api/discord-rpc/status');
+        if (res.ok && !cancelled) {
+          setDiscordRpcStatus(await res.json());
+        }
+      } catch {
+        // ignore
+      }
+    };
+    void poll();
+    const timer = window.setInterval(poll, 3000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [discordRpcOpen]);
+
+  useEffect(() => {
+    const prev = lastDiscordSyncRef.current;
+    const nextTrackId = currentTrack?.id ?? null;
+    const trackChanged = prev.trackId !== nextTrackId;
+    const playStateChanged = prev.isPlaying !== isPlaying;
+    const elapsedSinceSend = (Date.now() - prev.sentAt) / 1000;
+    const expectedTime = prev.isPlaying ? prev.timeAtSend + elapsedSinceSend : prev.timeAtSend;
+    const seekJumped = Boolean(currentTrack) && Math.abs(currentTime - expectedTime) > 3.5;
+
+    if (!trackChanged && !playStateChanged && !seekJumped) return;
+
+    lastDiscordSyncRef.current = {
+      trackId: nextTrackId,
+      isPlaying,
+      sentAt: Date.now(),
+      timeAtSend: currentTime,
+    };
+
+    const payload = currentTrack
+      ? {
+          title: currentTrack.title,
+          artist: currentTrack.artist,
+          album: currentTrack.album,
+          artwork: currentTrack.artwork,
+          duration: trackDuration || currentTrack.duration,
+          currentTime,
+          isPlaying,
+          youtubeId: currentTrack.youtubeId,
+        }
+      : null;
+
+    void fetch('/api/discord-rpc/activity', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ track: payload }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data) setDiscordRpcStatus(data);
+      })
+      .catch(() => {});
+  }, [currentTrack, isPlaying, currentTime, trackDuration]);
+
+  const handleSaveDiscordConfig = useCallback(
+    async (enabled: boolean, clientId: string, smallImage: string) => {
+      try {
+        localStorage.setItem(
+          'ytm_win11_discord_rpc',
+          JSON.stringify({ enabled, clientId, smallImage })
+        );
+      } catch {
+        // ignore
+      }
+      try {
+        const res = await fetch('/api/discord-rpc/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled, clientId, smallImage }),
+        });
+        if (res.ok) {
+          const updated = (await res.json()) as DiscordRpcStatusInfo;
+          setDiscordRpcStatus(updated);
+          if (!enabled) {
+            showToast('Discord Rich Presence disabled');
+          } else if (updated.status === 'connected') {
+            showToast(`Discord RPC connected ("Amerta's")`);
+          } else if (updated.status === 'waiting_for_discord') {
+            showToast('Config saved — menunggu Discord Desktop aktif');
+          } else {
+            showToast('Discord Application ID saved');
+          }
+        }
+      } catch {
+        showToast('Failed to update Discord RPC config');
+      }
+    },
+    [showToast]
+  );
+
+  const handleClearDiscordActivity = useCallback(async () => {
+    try {
+      const res = await fetch('/api/discord-rpc/activity', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ track: null }),
+      });
+      if (res.ok) {
+        setDiscordRpcStatus(await res.json());
+        showToast('Discord status cleared');
+      }
+    } catch {
+      // ignore
+    }
+  }, [showToast]);
+
   const queueTracks = useMemo(
     () => queueIds.map((id) => tracks.find((t) => t.id === id)).filter((t): t is Track => Boolean(t)),
     [queueIds, tracks]
@@ -619,7 +983,7 @@ export default function App() {
         const quick: Track[] = Array.isArray(data.quickPicks) ? data.quickPicks.map(normalizeApiTrack) : [];
         if (quick.length > 0) {
           mergeTracks(quick);
-          setYtmQuickPicks(quick);
+          setYtmHomeQuickPicks((prev) => (prev.length > 0 ? prev : quick));
           setCurrentTrackId((prev) => prev ?? quick[0].id);
           setTrackDuration((prev) => prev || quick[0].duration);
           setQueueIds((prev) => (prev.length > 0 ? prev : quick.slice(0, 8).map((t) => t.id)));
@@ -647,7 +1011,10 @@ export default function App() {
 
   // Mood Filter -> Fetch matching YT Music songs when selecting a specific mood
   useEffect(() => {
-    if (moodFilter === 'All') return;
+    if (moodFilter === 'All') {
+      setYtmMoodQuickPicks([]);
+      return;
+    }
     const moodQueries: Record<Exclude<MoodCategory, 'All'>, string> = {
       Focus: 'deep focus ambient instrumental beats',
       'Late Night': 'late night lofi chill r&b',
@@ -666,7 +1033,7 @@ export default function App() {
         }));
         if (moodSongs.length > 0) {
           mergeTracks(moodSongs);
-          setYtmQuickPicks(moodSongs);
+          setYtmMoodQuickPicks(moodSongs);
         }
       })
       .catch(() => {});
@@ -674,6 +1041,165 @@ export default function App() {
       cancelled = true;
     };
   }, [moodFilter, mergeTracks]);
+
+  // Taste-adaptive recommendations based on listening history, liked tracks, and synced playlists
+  const tasteProfile = useMemo(() => {
+    const ignoredArtists = new Set([
+      'youtube music',
+      'youtube artist',
+      'yt music',
+      'yt music artist',
+      'local windows file',
+      'unknown artist',
+      'various artists',
+    ]);
+    const ignoredPlaylistTitles = new Set([
+      'untitled playlist',
+      'youtube liked music',
+      'liked music',
+      'favorites',
+    ]);
+
+    const artistWeights = new Map<string, { label: string; score: number }>();
+    const seedVideoIds: string[] = [];
+    const seenVids = new Set<string>();
+
+    const addTrackSignal = (track: Track | null | undefined, weight: number, allowVideoSeed: boolean) => {
+      if (!track || track.source !== 'youtube') return;
+      if (allowVideoSeed && track.youtubeId && !seenVids.has(track.youtubeId)) {
+        seenVids.add(track.youtubeId);
+        seedVideoIds.push(track.youtubeId);
+      }
+      const rawArtist = track.artist?.trim();
+      if (rawArtist && !ignoredArtists.has(rawArtist.toLowerCase())) {
+        const key = rawArtist.toLowerCase();
+        const prev = artistWeights.get(key);
+        artistWeights.set(key, {
+          label: prev?.label || rawArtist,
+          score: (prev?.score || 0) + weight,
+        });
+      }
+    };
+
+    const currentTrackObj = tracks.find((t) => t.id === currentTrackId) ?? null;
+    addTrackSignal(currentTrackObj, 5, true);
+
+    for (const id of recentIds.slice(0, 10)) {
+      addTrackSignal(tracks.find((t) => t.id === id), 3, true);
+    }
+    for (const id of likedIds.slice(0, 12)) {
+      addTrackSignal(tracks.find((t) => t.id === id), 2.5, true);
+    }
+    for (const tr of ytLikedTracks.slice(0, 12)) {
+      addTrackSignal(tr, 2, true);
+    }
+    if (activeRemotePlaylist && ytAccountPlaylists.some((p) => p.id === activeRemotePlaylist.id)) {
+      for (const tr of activeRemotePlaylist.tracks.slice(0, 10)) {
+        addTrackSignal(tr, 1.5, seedVideoIds.length < 3);
+      }
+    }
+
+    const seedArtists = Array.from(artistWeights.values())
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 4)
+      .map((a) => a.label);
+
+    const seedPlaylistTitles: string[] = [];
+    const seenPlTitles = new Set<string>();
+    for (const pl of [...ytAccountPlaylists, ...playlists.map((p) => ({ title: p.name }))]) {
+      const t = pl.title?.trim();
+      const lower = t?.toLowerCase();
+      if (!t || !lower || ignoredPlaylistTitles.has(lower) || seenPlTitles.has(lower)) continue;
+      seenPlTitles.add(lower);
+      seedPlaylistTitles.push(t);
+      if (seedPlaylistTitles.length >= 3) break;
+    }
+
+    const excludeVideoIds = Array.from(
+      new Set(
+        [currentTrackObj?.youtubeId, ...recentIds.slice(0, 10).map((id) => tracks.find((t) => t.id === id)?.youtubeId)]
+          .filter((v): v is string => Boolean(v))
+      )
+    );
+
+    const excludePlaylistIds = ytAccountPlaylists.map((p) => p.id);
+
+    return {
+      seedVideoIds: seedVideoIds.slice(0, 3),
+      seedArtists,
+      seedPlaylistTitles,
+      excludeVideoIds,
+      excludePlaylistIds,
+      signature: `${seedVideoIds.slice(0, 3).join(',')}|${seedArtists.join(',')}|${seedPlaylistTitles.join(',')}`,
+    };
+  }, [
+    tracks,
+    currentTrackId,
+    recentIds,
+    likedIds,
+    ytLikedTracks,
+    activeRemotePlaylist,
+    ytAccountPlaylists,
+    playlists,
+  ]);
+
+  const lastRecSignatureRef = useRef<string>('');
+
+  useEffect(() => {
+    const hasSignals =
+      tasteProfile.seedVideoIds.length > 0 ||
+      tasteProfile.seedArtists.length > 0 ||
+      tasteProfile.seedPlaylistTitles.length > 0;
+    if (!hasSignals) return;
+
+    const fullSig = `${tasteProfile.signature}#${recommendationRefreshNonce}`;
+    if (lastRecSignatureRef.current === fullSig) return;
+
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      setIsRefreshingRecommendations(true);
+      try {
+        const res = await fetch('/api/ytm/recommendations', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            seedVideoIds: tasteProfile.seedVideoIds,
+            seedArtists: tasteProfile.seedArtists,
+            seedPlaylistTitles: tasteProfile.seedPlaylistTitles,
+            excludeVideoIds: tasteProfile.excludeVideoIds,
+            excludePlaylistIds: tasteProfile.excludePlaylistIds,
+          }),
+        });
+        if (!res.ok || cancelled) return;
+        const data = await res.json();
+        if (cancelled) return;
+        lastRecSignatureRef.current = fullSig;
+
+        const quick: Track[] = Array.isArray(data.quickPicks)
+          ? data.quickPicks.map(normalizeApiTrack)
+          : [];
+        if (quick.length > 0) {
+          mergeTracks(quick);
+          setYtmHomeQuickPicks(quick);
+        }
+        if (Array.isArray(data.recommendedPlaylists)) {
+          setYtmRecommendedPlaylists(data.recommendedPlaylists);
+        }
+        if (typeof data.basisLabel === 'string' && data.basisLabel.trim()) {
+          setRecommendationBasis(data.basisLabel.trim());
+        }
+      } catch {
+        // keep current home feed on transient error
+      } finally {
+        if (!cancelled) setIsRefreshingRecommendations(false);
+      }
+    }, recommendationRefreshNonce > 0 ? 100 : 850);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [tasteProfile, recommendationRefreshNonce, mergeTracks]);
 
   // Live YT Music Search (debounced 350ms)
   useEffect(() => {
@@ -767,6 +1293,11 @@ export default function App() {
               artwork: fallbackMeta?.artwork || oauthTracks[0]?.artwork || DEFAULT_ARTWORKS[0],
               tracks: oauthTracks,
             });
+            if (oauthTracks.length > 0) {
+              setYtAccountPlaylists((prev) =>
+                prev.map((p) => (p.id === playlistId ? { ...p, itemCount: oauthTracks.length } : p))
+              );
+            }
             setIsLoadingPlaylist(false);
             return;
           } catch (err) {
@@ -789,6 +1320,11 @@ export default function App() {
           artwork: data.artwork || fallbackMeta?.artwork || loadedTracks[0]?.artwork || DEFAULT_ARTWORKS[0],
           tracks: loadedTracks,
         });
+        if (loadedTracks.length > 0) {
+          setYtAccountPlaylists((prev) =>
+            prev.map((p) => (p.id === playlistId ? { ...p, itemCount: loadedTracks.length } : p))
+          );
+        }
       } catch {
         showToast('Could not load playlist from YT Music');
       } finally {
@@ -1436,10 +1972,13 @@ export default function App() {
 
   // Filtered collections
   const homeDisplayTracks = useMemo(() => {
-    if (ytmQuickPicks.length > 0) return ytmQuickPicks;
-    if (moodFilter === 'All') return tracks;
-    return tracks.filter((t) => t.mood === moodFilter);
-  }, [ytmQuickPicks, tracks, moodFilter]);
+    if (moodFilter !== 'All') {
+      if (ytmMoodQuickPicks.length > 0) return ytmMoodQuickPicks;
+      return tracks.filter((t) => t.mood === moodFilter);
+    }
+    if (ytmHomeQuickPicks.length > 0) return ytmHomeQuickPicks;
+    return tracks;
+  }, [moodFilter, ytmMoodQuickPicks, ytmHomeQuickPicks, tracks]);
 
   const localOfflineResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -1506,9 +2045,16 @@ export default function App() {
 
   const relatedTracks = useMemo(() => {
     if (!currentTrack) return tracks.slice(0, 6);
-    const pool = queueTracks.length > 1 ? queueTracks : tracks;
-    return pool.filter((t) => t.id !== currentTrack.id).slice(0, 8);
-  }, [tracks, queueTracks, currentTrack]);
+    const seen = new Set<string>([currentTrack.id]);
+    const out: Track[] = [];
+    for (const candidate of [...ytmHomeQuickPicks, ...queueTracks, ...tracks]) {
+      if (seen.has(candidate.id)) continue;
+      seen.add(candidate.id);
+      out.push(candidate);
+      if (out.length >= 8) break;
+    }
+    return out;
+  }, [tracks, queueTracks, ytmHomeQuickPicks, currentTrack]);
 
   // Persistent YouTube Bridge Element (never unmounts when switching views!)
   const youtubeBridge = (
@@ -1615,7 +2161,9 @@ export default function App() {
           onBack={goBack}
           onForward={goForward}
           theme={theme}
-          onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+          onSetTheme={(nextTheme) => setTheme(nextTheme)}
+          accentColor={accentColor}
+          onAccentColorChange={(hex) => setAccentColor(normalizeHexColor(hex))}
           isMaximized={isMaximized}
           onToggleMaximize={() => setIsMaximized((m) => !m)}
           onToggleMiniPlayer={() => setIsMiniPlayer(true)}
@@ -1625,14 +2173,18 @@ export default function App() {
           user={user}
           authReady={authReady}
           isAuthBusy={isAuthBusy}
-          hasYouTubeSync={hasYouTubeToken}
-          isSyncingYouTube={isSyncingYouTube}
+          hasYouTubeSync={hasYouTubeToken || Boolean(ytChannel)}
+          isSyncingYouTube={isSyncingYouTube || isSyncingPublicChannel}
           ytChannelTitle={ytChannel?.title}
           ytChannelHandle={ytChannel?.customUrl}
+          ytChannelAvatar={ytChannel?.avatar}
           onSignIn={() => void handleSignIn()}
           onSyncYouTube={() => void handleSyncYouTube()}
+          onSyncPublicChannel={handleSyncPublicChannel}
           onSwitchYouTubeChannel={() => void handleSwitchYouTubeChannel()}
           onSignOut={() => void handleSignOut()}
+          discordRpcStatus={discordRpcStatus.status}
+          onOpenDiscordRpc={() => setDiscordRpcOpen(true)}
         />
 
         {/* Workspace Body */}
@@ -1641,9 +2193,28 @@ export default function App() {
             activeView={currentNav.view}
             activePlaylistId={currentNav.playlistId}
             playlists={playlists}
+            ytPlaylists={ytAccountPlaylists}
             likedCount={likedIds.length}
+            ytLikedCount={ytLikedTracks.length}
             onSelectView={(view) => navigateTo(view)}
-            onSelectPlaylist={(plId) => navigateTo('playlist', plId)}
+            onSelectPlaylist={(plId) => {
+              if (plId === '__yt_liked__') {
+                void openRemotePlaylist('__yt_liked__');
+              } else {
+                navigateTo('playlist', plId);
+              }
+            }}
+            onSelectYtPlaylist={(pl) =>
+              void openRemotePlaylist(pl.id, {
+                name: pl.title,
+                artist: ytChannel?.title || 'YouTube Account',
+                artwork: pl.artwork,
+              })
+            }
+            onOpenYouTubeSync={() => {
+              setLibraryTab('youtube');
+              navigateTo('library');
+            }}
             onOpenNewPlaylist={() => setNewPlaylistOpen(true)}
             onImportLocalFiles={importLocalFiles}
           />
@@ -1699,26 +2270,42 @@ export default function App() {
 
                   {/* Speed Dial Grid */}
                   <section>
-                    <div className="flex items-baseline justify-between mb-4">
+                    <div className="flex flex-wrap items-baseline justify-between gap-3 mb-4">
                       <div>
                         <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                          Live from YouTube Music
+                          {moodFilter === 'All' && recommendationBasis
+                            ? recommendationBasis
+                            : 'Live from YouTube Music'}
                         </p>
                         <h1 className="font-display text-2xl font-bold tracking-tight text-zinc-950 dark:text-white mt-0.5">
                           Speed dial
                         </h1>
                       </div>
-                      <button
-                        type="button"
-                        disabled={homeDisplayTracks.length === 0}
-                        onClick={() =>
-                          homeDisplayTracks[0] && playTrack(homeDisplayTracks[0], homeDisplayTracks)
-                        }
-                        className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-black/10 dark:border-white/[0.1] text-xs font-medium text-zinc-800 dark:text-zinc-200 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors whitespace-nowrap"
-                      >
-                        <Play size={13} fill="currentColor" />
-                        <span>Play mix</span>
-                      </button>
+                      <div className="flex items-center gap-2">
+                        {moodFilter === 'All' && (
+                          <button
+                            type="button"
+                            disabled={isRefreshingRecommendations}
+                            onClick={() => setRecommendationRefreshNonce((n) => n + 1)}
+                            title="Refresh personalized recommendations"
+                            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-black/10 dark:border-white/[0.1] text-xs font-medium text-zinc-700 dark:text-zinc-300 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] disabled:opacity-50 transition-colors whitespace-nowrap"
+                          >
+                            <RefreshCw size={12} className={isRefreshingRecommendations ? 'animate-spin' : ''} />
+                            <span>Refresh picks</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={homeDisplayTracks.length === 0}
+                          onClick={() =>
+                            homeDisplayTracks[0] && playTrack(homeDisplayTracks[0], homeDisplayTracks)
+                          }
+                          className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-black/10 dark:border-white/[0.1] text-xs font-medium text-zinc-800 dark:text-zinc-200 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors whitespace-nowrap"
+                        >
+                          <Play size={13} fill="currentColor" />
+                          <span>Play mix</span>
+                        </button>
+                      </div>
                     </div>
 
                     {isLoadingHome ? (
@@ -1866,40 +2453,122 @@ export default function App() {
                     </section>
                   ))}
 
-                  {/* Local Curated / Offline Mixes */}
-                  <section className="pb-4">
-                    <h2 className="font-display text-xl font-bold tracking-tight text-zinc-950 dark:text-white mb-4">
-                      Offline studio mixes
-                    </h2>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-                      {playlists.slice(0, 4).map((pl) => (
-                        <button
-                          key={pl.id}
-                          type="button"
-                          onClick={() => navigateTo('playlist', pl.id)}
-                          className="group text-left rounded-lg focus-visible:outline-2 focus-visible:outline-rose-500"
-                        >
-                          <div className="relative aspect-square w-full rounded-lg overflow-hidden border border-black/10 dark:border-white/[0.08] mb-3 bg-zinc-900">
-                            <AlbumArtwork
-                              src={pl.artwork}
-                              alt={pl.name}
-                              size="lg"
-                              className="w-full h-full group-hover:scale-[1.03] transition-transform duration-200"
-                            />
-                            <span className="absolute right-3 bottom-3 w-10 h-10 rounded-full bg-zinc-950/85 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity shadow-lg">
-                              <Play size={16} fill="currentColor" className="ml-0.5" />
-                            </span>
-                          </div>
-                          <p className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100 truncate">
-                            {pl.name}
-                          </p>
-                          <p className="text-xs text-zinc-500 dark:text-zinc-400 line-clamp-2 mt-1">
-                            {pl.trackIds.length} tracks · {pl.description}
-                          </p>
-                        </button>
-                      ))}
-                    </div>
-                  </section>
+                  {/* Taste-Matched Recommended Playlists */}
+                  {ytmRecommendedPlaylists.length > 0 && (
+                    <section className="pb-2">
+                      <div className="mb-4">
+                        <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                          {recommendationBasis || 'Adapted to your listening & playlists'}
+                        </p>
+                        <h2 className="font-display text-xl font-bold tracking-tight text-zinc-950 dark:text-white mt-0.5">
+                          Recommended playlists for you
+                        </h2>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-5">
+                        {ytmRecommendedPlaylists.slice(0, 4).map((pl) => (
+                          <button
+                            key={pl.id}
+                            type="button"
+                            onClick={() =>
+                              void openRemotePlaylist(pl.playlistId, {
+                                name: pl.name,
+                                artist: pl.artist,
+                                artwork: pl.artwork,
+                              })
+                            }
+                            className="group text-left rounded-lg focus-visible:outline-2 focus-visible:outline-rose-500"
+                          >
+                            <div className="relative aspect-square w-full rounded-lg overflow-hidden border border-black/10 dark:border-white/[0.08] mb-2.5 bg-zinc-900">
+                              <AlbumArtwork
+                                src={pl.artwork}
+                                alt={pl.name}
+                                size="lg"
+                                className="w-full h-full group-hover:scale-[1.03] transition-transform duration-200"
+                              />
+                              <span className="absolute right-3 bottom-3 w-10 h-10 rounded-full bg-zinc-950/85 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity shadow-lg">
+                                <Play size={16} fill="currentColor" className="ml-0.5" />
+                              </span>
+                            </div>
+                            <p className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+                              {pl.name}
+                            </p>
+                            <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate mt-0.5">
+                              {pl.artist}
+                            </p>
+                          </button>
+                        ))}
+                      </div>
+                    </section>
+                  )}
+
+                  {/* Synced YouTube & Custom Playlists */}
+                  {(ytAccountPlaylists.length > 0 || playlists.length > 0) && (
+                    <section className="pb-4">
+                      <h2 className="font-display text-xl font-bold tracking-tight text-zinc-950 dark:text-white mb-4">
+                        Your YouTube &amp; custom playlists
+                      </h2>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+                        {ytAccountPlaylists.slice(0, 4).map((pl) => (
+                          <button
+                            key={`home-yt-${pl.id}`}
+                            type="button"
+                            onClick={() =>
+                              void openRemotePlaylist(pl.id, {
+                                name: pl.title,
+                                artist: ytChannel?.title || 'YouTube Account',
+                                artwork: pl.artwork,
+                              })
+                            }
+                            className="group text-left rounded-lg focus-visible:outline-2 focus-visible:outline-rose-500"
+                          >
+                            <div className="relative aspect-square w-full rounded-lg overflow-hidden border border-black/10 dark:border-white/[0.08] mb-3 bg-zinc-900">
+                              <AlbumArtwork
+                                src={pl.artwork}
+                                alt={pl.title}
+                                size="lg"
+                                className="w-full h-full group-hover:scale-[1.03] transition-transform duration-200"
+                              />
+                              <span className="absolute right-3 bottom-3 w-10 h-10 rounded-full bg-zinc-950/85 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity shadow-lg">
+                                <Play size={16} fill="currentColor" className="ml-0.5" />
+                              </span>
+                            </div>
+                            <p className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+                              {pl.title}
+                            </p>
+                            <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate mt-1">
+                              YouTube · {pl.itemCount > 0 ? `${pl.itemCount} items` : pl.privacyStatus}
+                            </p>
+                          </button>
+                        ))}
+                        {playlists.slice(0, Math.max(0, 4 - ytAccountPlaylists.length)).map((pl) => (
+                          <button
+                            key={pl.id}
+                            type="button"
+                            onClick={() => navigateTo('playlist', pl.id)}
+                            className="group text-left rounded-lg focus-visible:outline-2 focus-visible:outline-rose-500"
+                          >
+                            <div className="relative aspect-square w-full rounded-lg overflow-hidden border border-black/10 dark:border-white/[0.08] mb-3 bg-zinc-900">
+                              <AlbumArtwork
+                                src={pl.artwork}
+                                alt={pl.name}
+                                size="lg"
+                                className="w-full h-full group-hover:scale-[1.03] transition-transform duration-200"
+                              />
+                              <span className="absolute right-3 bottom-3 w-10 h-10 rounded-full bg-zinc-950/85 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity shadow-lg">
+                                <Play size={16} fill="currentColor" className="ml-0.5" />
+                              </span>
+                            </div>
+                            <p className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+                              {pl.name}
+                            </p>
+                            <p className="text-xs text-zinc-500 dark:text-zinc-400 line-clamp-2 mt-1">
+                              {pl.trackIds.length} tracks · {pl.description}
+                            </p>
+                          </button>
+                        ))}
+                      </div>
+                    </section>
+                  )}
                 </>
               )}
 
@@ -2032,8 +2701,8 @@ export default function App() {
                         Library
                       </h1>
                       <p className="text-sm text-zinc-500 dark:text-zinc-400 mt-1">
-                        {user
-                          ? `Synced to ${user.displayName || user.email} · Playlists, liked tracks, and listening history.`
+                        {user || ytChannel
+                          ? `Synced to ${getSafeAccountLabel(user, ytChannel)} · Playlists, liked tracks, and listening history.`
                           : 'Playlists, liked tracks, local Windows 11 audio files, and listening history.'}
                       </p>
                     </div>
@@ -2216,9 +2885,11 @@ export default function App() {
                                   : 'Sign in with your YouTube Account'}
                             </p>
                             <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-                              {hasYouTubeToken && ytChannel
+                              {ytDataApiConnected && ytChannel
                                 ? 'Authorized with YouTube Data API (youtube.readonly).'
-                                : 'Google accounts with a Brand Account can choose their YouTube channel during consent.'}
+                                : ytChannel
+                                  ? 'Synced via YouTube Channel — profile name, avatar, and public playlists active.'
+                                  : 'Link your YouTube @handle instantly below, or sign in with a Brand Account.'}
                             </p>
                           </div>
                         </div>
@@ -2227,14 +2898,17 @@ export default function App() {
                           <button
                             type="button"
                             onClick={() => void handleSyncYouTube()}
-                            disabled={isSyncingYouTube || isAuthBusy}
+                            disabled={isSyncingYouTube || isSyncingPublicChannel || isAuthBusy}
                             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-semibold transition-colors whitespace-nowrap"
                           >
-                            <RefreshCw size={13} className={isSyncingYouTube ? 'animate-spin' : ''} />
+                            <RefreshCw
+                              size={13}
+                              className={isSyncingYouTube || isSyncingPublicChannel ? 'animate-spin' : ''}
+                            />
                             <span>
-                              {isSyncingYouTube
+                              {isSyncingYouTube || isSyncingPublicChannel
                                 ? 'Syncing...'
-                                : hasYouTubeToken
+                                : hasYouTubeToken || ytChannel
                                   ? 'Refresh Playlists'
                                   : 'Connect YouTube'}
                             </span>
@@ -2243,7 +2917,7 @@ export default function App() {
                           <button
                             type="button"
                             onClick={() => void handleSwitchYouTubeChannel()}
-                            disabled={isSyncingYouTube || isAuthBusy}
+                            disabled={isSyncingYouTube || isSyncingPublicChannel || isAuthBusy}
                             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-black/10 dark:border-white/15 hover:bg-black/[0.05] dark:hover:bg-white/[0.07] disabled:opacity-50 text-xs font-medium text-zinc-800 dark:text-zinc-200 transition-colors whitespace-nowrap"
                           >
                             <LogIn size={13} />
@@ -2253,37 +2927,80 @@ export default function App() {
                       </div>
 
                       {ytSyncError && (
-                        <div className="p-3.5 rounded-lg border border-rose-500/30 bg-rose-500/[0.07] text-xs text-rose-600 dark:text-rose-400 leading-relaxed">
-                          {ytSyncError}
+                        <div className="p-3.5 rounded-lg border border-rose-500/30 bg-rose-500/[0.07] text-xs text-rose-600 dark:text-rose-400 leading-relaxed flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <span>
+                            {ytSyncError}
+                            {ytSyncErrorReason === 'accessNotConfigured'
+                              ? ' Atau gunakan input @handle channel YouTube di bawah untuk sync langsung tanpa Cloud Console.'
+                              : ''}
+                          </span>
+                          {ytSyncErrorReason === 'accessNotConfigured' && (
+                            <a
+                              href={YOUTUBE_DATA_API_ENABLE_URL}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-rose-600 hover:bg-rose-500 text-white font-semibold shrink-0 transition-colors"
+                            >
+                              <span>Enable YouTube Data API v3</span>
+                              <ExternalLink size={12} />
+                            </a>
+                          )}
                         </div>
                       )}
 
-                      {/* Direct YT Music Playlist URL / ID Importer */}
-                      <form
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          void handleImportYouTubePlaylist(ytPlaylistUrlInput);
-                        }}
-                        className="flex flex-col sm:flex-row gap-2"
-                      >
-                        <input
-                          type="text"
-                          value={ytPlaylistUrlInput}
-                          onChange={(e) => setYtPlaylistUrlInput(e.target.value)}
-                          placeholder="Paste YT Music / YouTube playlist link (e.g. https://music.youtube.com/playlist?list=...)"
-                          aria-label="Paste YouTube or YT Music playlist link"
-                          className="flex-1 h-9 px-3 rounded-lg border border-black/10 dark:border-white/15 bg-black/[0.03] dark:bg-white/[0.05] text-xs text-zinc-900 dark:text-white placeholder:text-zinc-500 focus:outline-none focus:border-rose-500"
-                        />
-                        <button
-                          type="submit"
-                          disabled={isImportingYtPlaylist || !ytPlaylistUrlInput.trim()}
-                          className="h-9 px-4 rounded-lg bg-zinc-900 dark:bg-white text-white dark:text-zinc-950 hover:opacity-90 disabled:opacity-50 text-xs font-semibold transition-opacity whitespace-nowrap"
+                      {/* Direct YouTube @handle / Channel URL Sync (works without Data API v3) */}
+                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            void handleSyncPublicChannel(ytChannelHandleInput);
+                          }}
+                          className="flex flex-col sm:flex-row gap-2"
                         >
-                          {isImportingYtPlaylist ? 'Importing...' : 'Import Playlist URL'}
-                        </button>
-                      </form>
+                          <input
+                            type="text"
+                            value={ytChannelHandleInput}
+                            onChange={(e) => setYtChannelHandleInput(e.target.value)}
+                            placeholder="Sync via YouTube @handle or channel URL (e.g. @namachannel)"
+                            aria-label="Sync via YouTube handle or channel URL"
+                            className="flex-1 h-9 px-3 rounded-lg border border-black/10 dark:border-white/15 bg-black/[0.03] dark:bg-white/[0.05] text-xs text-zinc-900 dark:text-white placeholder:text-zinc-500 focus:outline-none focus:border-rose-500"
+                          />
+                          <button
+                            type="submit"
+                            disabled={isSyncingPublicChannel || !ytChannelHandleInput.trim()}
+                            className="h-9 px-4 rounded-lg bg-rose-600 hover:bg-rose-500 text-white disabled:opacity-50 text-xs font-semibold transition-colors whitespace-nowrap"
+                          >
+                            {isSyncingPublicChannel ? 'Syncing...' : 'Sync @handle'}
+                          </button>
+                        </form>
 
-                      {(hasYouTubeToken || ytAccountPlaylists.length > 0 || ytLikedTracks.length > 0) && (
+                        {/* Direct YT Music Playlist URL / ID Importer */}
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            void handleImportYouTubePlaylist(ytPlaylistUrlInput);
+                          }}
+                          className="flex flex-col sm:flex-row gap-2"
+                        >
+                          <input
+                            type="text"
+                            value={ytPlaylistUrlInput}
+                            onChange={(e) => setYtPlaylistUrlInput(e.target.value)}
+                            placeholder="Paste YT Music / YouTube playlist link (?list=...)"
+                            aria-label="Paste YouTube or YT Music playlist link"
+                            className="flex-1 h-9 px-3 rounded-lg border border-black/10 dark:border-white/15 bg-black/[0.03] dark:bg-white/[0.05] text-xs text-zinc-900 dark:text-white placeholder:text-zinc-500 focus:outline-none focus:border-rose-500"
+                          />
+                          <button
+                            type="submit"
+                            disabled={isImportingYtPlaylist || !ytPlaylistUrlInput.trim()}
+                            className="h-9 px-4 rounded-lg bg-zinc-900 dark:bg-white text-white dark:text-zinc-950 hover:opacity-90 disabled:opacity-50 text-xs font-semibold transition-opacity whitespace-nowrap"
+                          >
+                            {isImportingYtPlaylist ? 'Importing...' : 'Import Playlist URL'}
+                          </button>
+                        </form>
+                      </div>
+
+                      {(hasYouTubeToken || Boolean(ytChannel) || ytAccountPlaylists.length > 0 || ytLikedTracks.length > 0) && (
                         <>
                           <div>
                             <div className="flex items-center justify-between mb-3">
@@ -2821,6 +3538,17 @@ export default function App() {
         canPromptInstall={isInstallable}
         onTriggerNativeInstall={install}
         onClose={() => setInstallModalOpen(false)}
+      />
+      <DiscordRpcModal
+        open={discordRpcOpen}
+        onClose={() => setDiscordRpcOpen(false)}
+        rpcStatus={discordRpcStatus}
+        currentTrack={currentTrack}
+        isPlaying={isPlaying}
+        currentTime={currentTime}
+        trackDuration={trackDuration}
+        onSaveConfig={handleSaveDiscordConfig}
+        onClearActivity={handleClearDiscordActivity}
       />
     </div>
   );

@@ -63,6 +63,10 @@ export function NowPlayingView({
           const gap = 4;
           const barWidth = (w - gap * (barCount - 1)) / barCount;
 
+          const rootStyles = getComputedStyle(document.documentElement);
+          const accentHex = rootStyles.getPropertyValue('--accent-500-hex').trim() || '#f43f5e';
+          const accentRgb = rootStyles.getPropertyValue('--accent-500-rgb').trim() || '244, 63, 94';
+
           for (let i = 0; i < barCount; i++) {
             const val = buffer[i] || (isPlaying ? 18 + Math.sin(Date.now() * 0.004 + i) * 10 : 4);
             const normalized = Math.max(0.06, val / 255);
@@ -71,8 +75,8 @@ export function NowPlayingView({
             const y = h - barHeight - 8;
 
             const gradient = ctx.createLinearGradient(0, y, 0, h);
-            gradient.addColorStop(0, '#f43f5e');
-            gradient.addColorStop(1, 'rgba(244, 63, 94, 0.25)');
+            gradient.addColorStop(0, accentHex);
+            gradient.addColorStop(1, `rgba(${accentRgb}, 0.25)`);
             ctx.fillStyle = gradient;
 
             ctx.beginPath();
