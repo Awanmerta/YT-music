@@ -172,24 +172,34 @@ export function TrackContextMenu({
       <button
         type="button"
         role="menuitem"
+        aria-pressed={isMoreLikeThis}
         onClick={() => {
-          onShowMoreLikeThis(track);
+          if (isMoreLikeThis) {
+            onClearFeedback(track.id);
+          } else {
+            onShowMoreLikeThis(track);
+          }
           onClose();
         }}
         className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-left transition-colors ${
           isMoreLikeThis
-            ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/15'
+            ? 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/18'
             : 'text-zinc-800 dark:text-zinc-100 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
         }`}
       >
         <div className="flex items-start gap-2.5 min-w-0">
-          <Sparkles size={14} className="mt-0.5 shrink-0 text-rose-500 dark:text-rose-400" />
+          <Sparkles
+            size={14}
+            className={`mt-0.5 shrink-0 ${
+              isMoreLikeThis ? 'text-emerald-500 dark:text-emerald-400' : 'text-rose-500 dark:text-rose-400'
+            }`}
+          />
           <div className="min-w-0">
             <p className="text-xs font-semibold leading-tight">
               Show more songs like this
             </p>
             <p className="text-[10.5px] text-zinc-500 dark:text-zinc-400 leading-tight mt-0.5">
-              Recommend more similar tracks
+              {isMoreLikeThis ? 'Active · Click again to turn off' : 'Recommend more similar tracks'}
             </p>
           </div>
         </div>
@@ -199,6 +209,7 @@ export function TrackContextMenu({
       <button
         type="button"
         role="menuitem"
+        aria-pressed={isNotInterested}
         onClick={() => {
           if (isNotInterested) {
             onClearFeedback(track.id);
@@ -209,7 +220,7 @@ export function TrackContextMenu({
         }}
         className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-left transition-colors ${
           isNotInterested
-            ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 hover:bg-amber-500/15'
+            ? 'bg-amber-500/12 text-amber-600 dark:text-amber-400 hover:bg-amber-500/18'
             : 'text-zinc-800 dark:text-zinc-100 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400'
         }`}
       >
@@ -217,13 +228,14 @@ export function TrackContextMenu({
           <ThumbsDown size={14} className="mt-0.5 shrink-0" />
           <div className="min-w-0">
             <p className="text-xs font-semibold leading-tight">
-              {isNotInterested ? 'Undo Not interested' : 'Not interested'}
+              Not interested
             </p>
             <p className="text-[10.5px] text-zinc-500 dark:text-zinc-400 leading-tight mt-0.5">
-              {isNotInterested ? 'Allow similar songs again' : 'Show fewer songs like this'}
+              {isNotInterested ? 'Active · Click again to turn off' : 'Show fewer songs like this'}
             </p>
           </div>
         </div>
+        {isNotInterested && <Check size={13} className="shrink-0" />}
       </button>
 
       {/* Playlists Section */}

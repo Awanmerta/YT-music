@@ -1312,10 +1312,35 @@ export default function App() {
       tasteProfile.seedArtists.length > 0 ||
       tasteProfile.seedPlaylistTitles.length > 0 ||
       Boolean(tasteProfile.focusTrack);
-    if (!hasSignals) return;
 
     const fullSig = `${tasteProfile.signature}#${recommendationRefreshNonce}`;
     if (lastRecSignatureRef.current === fullSig) return;
+
+    if (!hasSignals) {
+      if (lastRecSignatureRef.current !== '') {
+        lastRecSignatureRef.current = '';
+        setRecommendationBasis(null);
+        setYtmRecommendedPlaylists([]);
+        let cancelled = false;
+        void fetch('/api/ytm/home')
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data) => {
+            if (!data || cancelled) return;
+            const quick: Track[] = Array.isArray(data.quickPicks)
+              ? data.quickPicks.map(normalizeApiTrack)
+              : [];
+            if (quick.length > 0) {
+              mergeTracks(quick);
+              setYtmHomeQuickPicks(quick);
+            }
+          })
+          .catch(() => {});
+        return () => {
+          cancelled = true;
+        };
+      }
+      return;
+    }
 
     let cancelled = false;
     const timer = window.setTimeout(async () => {
@@ -1969,28 +1994,70 @@ export default function App() {
     []
   );
 
+  const findTasteFeedbackKey = useCallback(
+    (track: Pick<Track, 'id' | 'youtubeId'>): string | null => {
+      if (tasteFeedback[track.id]) return track.id;
+      if (track.youtubeId) {
+        const matched = Object.values(tasteFeedback).find(
+          (entry) => entry.youtubeId === track.youtubeId
+        );
+        if (matched) return matched.trackId;
+      }
+      return null;
+    },
+    [tasteFeedback]
+  );
+
   const handleClearTasteFeedback = useCallback(
-    (trackId: string) => {
+    (trackId: string, toastText = 'Variable Abolished.') => {
+      const targetEntry = tasteFeedback[trackId];
+      const targetYoutubeId =
+        targetEntry?.youtubeId || tracks.find((t) => t.id === trackId)?.youtubeId;
+      const keysToDelete: string[] = [trackId];
+      if (targetYoutubeId) {
+        for (const entry of Object.values(tasteFeedback)) {
+          if (entry.youtubeId === targetYoutubeId && !keysToDelete.includes(entry.trackId)) {
+            keysToDelete.push(entry.trackId);
+          }
+        }
+      }
+
       setTasteFeedback((prev) => {
-        if (!prev[trackId]) return prev;
+        let changed = false;
         const next = { ...prev };
-        delete next[trackId];
-        return next;
+        for (const k of keysToDelete) {
+          if (next[k]) {
+            delete next[k];
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
       });
-      if (activeSimilarityFocus?.id === trackId) {
+      if (
+        activeSimilarityFocus &&
+        (keysToDelete.includes(activeSimilarityFocus.id) ||
+          (targetYoutubeId && activeSimilarityFocus.youtubeId === targetYoutubeId))
+      ) {
         setActiveSimilarityFocus(null);
       }
       setRecommendationRefreshNonce((n) => n + 1);
-      showToast('Preference cleared — updating recommendations');
+      showToast(toastText);
       if (user) {
-        void removeTasteFeedbackFromCloud(user.uid, trackId).catch(() => {});
+        for (const k of keysToDelete) {
+          void removeTasteFeedbackFromCloud(user.uid, k).catch(() => {});
+        }
       }
     },
-    [activeSimilarityFocus, showToast, user]
+    [tasteFeedback, tracks, activeSimilarityFocus, showToast, user]
   );
 
   const handleNotInterested = useCallback(
     (track: Track) => {
+      const existingKey = findTasteFeedbackKey(track);
+      if (existingKey && tasteFeedback[existingKey]?.feedback === 'not_interested') {
+        handleClearTasteFeedback(existingKey);
+        return;
+      }
       const entry: TasteFeedbackEntry = {
         trackId: track.id,
         feedback: 'not_interested',
@@ -2002,30 +2069,18 @@ export default function App() {
         updatedAt: Date.now(),
       };
       setTasteFeedback((prev) => ({ ...prev, [track.id]: entry }));
-      if (activeSimilarityFocus?.id === track.id) {
+      if (
+        activeSimilarityFocus &&
+        (activeSimilarityFocus.id === track.id ||
+          (track.youtubeId && activeSimilarityFocus.youtubeId === track.youtubeId))
+      ) {
         setActiveSimilarityFocus(null);
       }
-      setYtmHomeQuickPicks((prev) =>
-        prev.filter((t) => t.id !== track.id && (!track.youtubeId || t.youtubeId !== track.youtubeId))
-      );
-      setYtmMoodQuickPicks((prev) =>
-        prev.filter((t) => t.id !== track.id && (!track.youtubeId || t.youtubeId !== track.youtubeId))
-      );
       setRecommendationRefreshNonce((n) => n + 1);
-      showToast(`Not interested in "${track.title}" — showing fewer similar songs`, {
+      showToast('The Decree is Ordained.', {
         label: 'Undo',
         onClick: () => {
-          setTasteFeedback((prev) => {
-            const next = { ...prev };
-            delete next[track.id];
-            return next;
-          });
-          setRecommendationRefreshNonce((n) => n + 1);
-          if (user) {
-            void removeTasteFeedbackFromCloud(user.uid, track.id).catch(() => {});
-          }
-          setToastMessage(null);
-          setToastAction(null);
+          handleClearTasteFeedback(track.id, 'Restoration of Decree is Completed');
         },
       });
 
@@ -2033,11 +2088,16 @@ export default function App() {
         void saveTasteFeedbackToCloud(user.uid, entry).catch(() => {});
       }
     },
-    [activeSimilarityFocus, showToast, user]
+    [findTasteFeedbackKey, tasteFeedback, handleClearTasteFeedback, activeSimilarityFocus, showToast, user]
   );
 
   const handleShowMoreLikeThis = useCallback(
     (track: Track) => {
+      const existingKey = findTasteFeedbackKey(track);
+      if (existingKey && tasteFeedback[existingKey]?.feedback === 'more_like_this') {
+        handleClearTasteFeedback(existingKey);
+        return;
+      }
       const entry: TasteFeedbackEntry = {
         trackId: track.id,
         feedback: 'more_like_this',
@@ -2055,9 +2115,14 @@ export default function App() {
 
       const isOnHome = !isNowPlayingOpen && currentNav.view === 'home';
       showToast(
-        `Showing more songs like "${track.title}"`,
+        'The Decree is Ordained.',
         isOnHome
-          ? null
+          ? {
+              label: 'Undo',
+              onClick: () => {
+                handleClearTasteFeedback(track.id, 'Restoration of Decree is Completed');
+              },
+            }
           : {
               label: 'View Home',
               onClick: () => {
@@ -2073,7 +2138,16 @@ export default function App() {
         void saveTasteFeedbackToCloud(user.uid, entry).catch(() => {});
       }
     },
-    [isNowPlayingOpen, currentNav.view, navigateTo, showToast, user]
+    [
+      findTasteFeedbackKey,
+      tasteFeedback,
+      handleClearTasteFeedback,
+      isNowPlayingOpen,
+      currentNav.view,
+      navigateTo,
+      showToast,
+      user,
+    ]
   );
 
   const addToPlaylist = useCallback(
@@ -2640,10 +2714,7 @@ export default function App() {
                         {moodFilter === 'All' && activeSimilarityFocus && (
                           <button
                             type="button"
-                            onClick={() => {
-                              setActiveSimilarityFocus(null);
-                              setRecommendationRefreshNonce((n) => n + 1);
-                            }}
+                            onClick={() => handleClearTasteFeedback(activeSimilarityFocus.id)}
                             title="Reset similarity focus back to full taste profile"
                             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/25 text-xs font-medium hover:bg-rose-500/15 transition-colors whitespace-nowrap"
                           >
@@ -3932,7 +4003,14 @@ export default function App() {
         isCurrent={Boolean(trackContextMenu && currentTrackId === trackContextMenu.track.id)}
         isPlaying={isPlaying}
         isLiked={Boolean(trackContextMenu && likedIds.includes(trackContextMenu.track.id))}
-        feedback={trackContextMenu ? tasteFeedback[trackContextMenu.track.id]?.feedback : undefined}
+        feedback={
+          trackContextMenu
+            ? (() => {
+                const k = findTasteFeedbackKey(trackContextMenu.track);
+                return k ? tasteFeedback[k]?.feedback : undefined;
+              })()
+            : undefined
+        }
         playlists={playlists}
         onClose={() => setTrackContextMenu(null)}
         onPlayToggle={(track) => playTrack(track)}
@@ -3941,7 +4019,10 @@ export default function App() {
         onAddToPlaylist={addToPlaylist}
         onShowMoreLikeThis={handleShowMoreLikeThis}
         onNotInterested={handleNotInterested}
-        onClearFeedback={handleClearTasteFeedback}
+        onClearFeedback={(trackId) => {
+          const k = trackContextMenu ? findTasteFeedbackKey(trackContextMenu.track) : null;
+          handleClearTasteFeedback(k || trackId);
+        }}
       />
 
       {/* Modals */}
