@@ -155,6 +155,16 @@ app.post('/api/ytm/recommendations', async (req, res) => {
       seedPlaylistTitles?: unknown;
       excludeVideoIds?: unknown;
       excludePlaylistIds?: unknown;
+      dislikedVideoIds?: unknown;
+      dislikedArtists?: unknown;
+      likedMoreVideoIds?: unknown;
+      likedMoreArtists?: unknown;
+      focusTrack?: {
+        youtubeId?: unknown;
+        title?: unknown;
+        artist?: unknown;
+        genre?: unknown;
+      };
     };
 
     const cleanList = (val: unknown, limit: number): string[] => {
@@ -175,31 +185,95 @@ app.post('/api/ytm/recommendations', async (req, res) => {
       return out;
     };
 
-    const seedVideoIds = Array.isArray(body.seedVideoIds)
-      ? body.seedVideoIds
-          .filter((v): v is string => typeof v === 'string' && /^[a-zA-Z0-9_-]{6,20}$/.test(v.trim()))
-          .slice(0, 3)
-      : [];
-    const seedArtists = cleanList(body.seedArtists, 4);
-    const seedPlaylistTitles = cleanList(body.seedPlaylistTitles, 3);
-    const excludeSet = new Set(
-      Array.isArray(body.excludeVideoIds)
-        ? body.excludeVideoIds.filter((v): v is string => typeof v === 'string')
-        : []
+    const cleanVideoIds = (val: unknown, limit: number): string[] =>
+      Array.isArray(val)
+        ? val
+            .filter((v): v is string => typeof v === 'string' && /^[a-zA-Z0-9_-]{6,20}$/.test(v.trim()))
+            .map((v) => v.trim())
+            .slice(0, limit)
+        : [];
+
+    const dislikedVideoSet = new Set(cleanVideoIds(body.dislikedVideoIds, 100));
+    const dislikedArtists = cleanList(body.dislikedArtists, 30);
+    const dislikedArtistLower = dislikedArtists.map((a) => a.toLowerCase());
+
+    const isArtistDisliked = (artistName: string): boolean => {
+      const lower = artistName.trim().toLowerCase();
+      if (!lower) return false;
+      return dislikedArtistLower.some(
+        (bad) => lower === bad || (bad.length >= 3 && lower.includes(bad))
+      );
+    };
+
+    const focusYoutubeId =
+      body.focusTrack &&
+      typeof body.focusTrack.youtubeId === 'string' &&
+      /^[a-zA-Z0-9_-]{6,20}$/.test(body.focusTrack.youtubeId.trim())
+        ? body.focusTrack.youtubeId.trim()
+        : null;
+    const focusTitle =
+      body.focusTrack && typeof body.focusTrack.title === 'string'
+        ? body.focusTrack.title.trim()
+        : '';
+    const focusArtist =
+      body.focusTrack && typeof body.focusTrack.artist === 'string'
+        ? body.focusTrack.artist.trim()
+        : '';
+
+    const likedMoreVideoIds = cleanVideoIds(body.likedMoreVideoIds, 5).filter(
+      (id) => !dislikedVideoSet.has(id)
     );
+    const likedMoreArtists = cleanList(body.likedMoreArtists, 4).filter(
+      (a) => !isArtistDisliked(a)
+    );
+
+    const rawSeedVideoIds = cleanVideoIds(body.seedVideoIds, 5).filter(
+      (id) => !dislikedVideoSet.has(id)
+    );
+    const seedVideoIds = Array.from(
+      new Set([
+        ...(focusYoutubeId && !dislikedVideoSet.has(focusYoutubeId) ? [focusYoutubeId] : []),
+        ...likedMoreVideoIds,
+        ...rawSeedVideoIds,
+      ])
+    ).slice(0, 4);
+
+    const rawSeedArtists = cleanList(body.seedArtists, 6).filter((a) => !isArtistDisliked(a));
+    const seedArtists = Array.from(
+      new Set([
+        ...(focusArtist && !GENERIC_SEED_TERMS.has(focusArtist.toLowerCase()) ? [focusArtist] : []),
+        ...likedMoreArtists,
+        ...rawSeedArtists,
+      ])
+    ).slice(0, 4);
+
+    const seedPlaylistTitles = cleanList(body.seedPlaylistTitles, 3);
+    const excludeSet = new Set([
+      ...cleanVideoIds(body.excludeVideoIds, 50),
+      ...dislikedVideoSet,
+    ]);
     const excludePlaylistSet = new Set(
       Array.isArray(body.excludePlaylistIds)
         ? body.excludePlaylistIds.filter((v): v is string => typeof v === 'string')
         : []
     );
 
-    if (seedVideoIds.length === 0 && seedArtists.length === 0 && seedPlaylistTitles.length === 0) {
+    if (
+      seedVideoIds.length === 0 &&
+      seedArtists.length === 0 &&
+      seedPlaylistTitles.length === 0 &&
+      !focusTitle
+    ) {
       res.json({ quickPicks: [], recommendedPlaylists: [], basisLabel: null });
       return;
     }
 
     const ytm = await getYtm();
 
+    const focusSongQuery =
+      focusTitle || focusArtist
+        ? `${focusArtist ? `${focusArtist} ` : ''}${focusTitle} similar songs`.trim()
+        : '';
     const artistQuery =
       seedArtists.length >= 2
         ? `${seedArtists[0]} ${seedArtists[1]} songs`
@@ -207,38 +281,49 @@ app.post('/api/ytm/recommendations', async (req, res) => {
           ? `${seedArtists[0]} similar songs`
           : '';
     const playlistSongQuery = seedPlaylistTitles[0] ? `${seedPlaylistTitles[0]} music` : '';
-    const playlistDiscoveryQuery = seedPlaylistTitles[0] || seedArtists[0] || '';
+    const playlistDiscoveryQuery = focusArtist || seedPlaylistTitles[0] || seedArtists[0] || '';
 
-    const [upNextPrimaryRes, upNextSecondaryRes, artistSongsRes, playlistSongsRes, playlistsRes] =
-      await Promise.allSettled([
-        seedVideoIds[0] ? ytm.getUpNexts(seedVideoIds[0]) : Promise.resolve([]),
-        seedVideoIds[1] && seedVideoIds[1] !== seedVideoIds[0]
-          ? ytm.getUpNexts(seedVideoIds[1])
-          : Promise.resolve([]),
-        artistQuery ? ytm.searchSongs(artistQuery) : Promise.resolve([]),
-        playlistSongQuery && playlistSongQuery !== artistQuery
-          ? ytm.searchSongs(playlistSongQuery)
-          : Promise.resolve([]),
-        playlistDiscoveryQuery ? ytm.searchPlaylists(playlistDiscoveryQuery) : Promise.resolve([]),
-      ]);
+    const [
+      upNextPrimaryRes,
+      upNextSecondaryRes,
+      focusSongsRes,
+      artistSongsRes,
+      playlistSongsRes,
+      playlistsRes,
+    ] = await Promise.allSettled([
+      seedVideoIds[0] ? ytm.getUpNexts(seedVideoIds[0]) : Promise.resolve([]),
+      seedVideoIds[1] && seedVideoIds[1] !== seedVideoIds[0]
+        ? ytm.getUpNexts(seedVideoIds[1])
+        : Promise.resolve([]),
+      focusSongQuery ? ytm.searchSongs(focusSongQuery) : Promise.resolve([]),
+      artistQuery ? ytm.searchSongs(artistQuery) : Promise.resolve([]),
+      playlistSongQuery && playlistSongQuery !== artistQuery && !focusSongQuery
+        ? ytm.searchSongs(playlistSongQuery)
+        : Promise.resolve([]),
+      playlistDiscoveryQuery ? ytm.searchPlaylists(playlistDiscoveryQuery) : Promise.resolve([]),
+    ]);
 
     const buckets: any[][] = [
       upNextPrimaryRes.status === 'fulfilled' && Array.isArray(upNextPrimaryRes.value)
         ? upNextPrimaryRes.value.map(normalizeSong).filter(Boolean)
         : [],
-      playlistSongsRes.status === 'fulfilled' && Array.isArray(playlistSongsRes.value)
-        ? playlistSongsRes.value.slice(0, 10).map(normalizeSong).filter(Boolean)
+      focusSongsRes.status === 'fulfilled' && Array.isArray(focusSongsRes.value)
+        ? focusSongsRes.value.slice(0, 12).map(normalizeSong).filter(Boolean)
         : [],
       artistSongsRes.status === 'fulfilled' && Array.isArray(artistSongsRes.value)
         ? artistSongsRes.value.slice(0, 10).map(normalizeSong).filter(Boolean)
+        : [],
+      playlistSongsRes.status === 'fulfilled' && Array.isArray(playlistSongsRes.value)
+        ? playlistSongsRes.value.slice(0, 10).map(normalizeSong).filter(Boolean)
         : [],
       upNextSecondaryRes.status === 'fulfilled' && Array.isArray(upNextSecondaryRes.value)
         ? upNextSecondaryRes.value.map(normalizeSong).filter(Boolean)
         : [],
     ];
 
-    const freshSongs: any[] = [];
-    const seenSongs: any[] = [];
+    const preferredFreshSongs: any[] = [];
+    const preferredSeenSongs: any[] = [];
+    const penalizedSongs: any[] = [];
     const seenIds = new Set<string>();
 
     const maxLen = Math.max(...buckets.map((b) => b.length), 0);
@@ -246,21 +331,37 @@ app.post('/api/ytm/recommendations', async (req, res) => {
       for (const bucket of buckets) {
         const song = bucket[i];
         if (!song || !song.youtubeId || seenIds.has(song.youtubeId)) continue;
+        // Never surface tracks explicitly marked Not Interested
+        if (dislikedVideoSet.has(song.youtubeId)) continue;
+        // Skip the exact seed focus track when returning "more like this"
+        if (focusYoutubeId && song.youtubeId === focusYoutubeId) continue;
+
         seenIds.add(song.youtubeId);
-        if (excludeSet.has(song.youtubeId)) {
-          seenSongs.push(song);
+        if (isArtistDisliked(song.artist || '')) {
+          penalizedSongs.push(song);
+        } else if (excludeSet.has(song.youtubeId)) {
+          preferredSeenSongs.push(song);
         } else {
-          freshSongs.push(song);
+          preferredFreshSongs.push(song);
         }
       }
     }
 
-    const quickPicks = [...freshSongs, ...seenSongs].slice(0, 12);
+    const nonPenalized = [...preferredFreshSongs, ...preferredSeenSongs];
+    const quickPicks =
+      nonPenalized.length >= 6
+        ? nonPenalized.slice(0, 12)
+        : [...nonPenalized, ...penalizedSongs].slice(0, 12);
 
     const recommendedPlaylists =
       playlistsRes.status === 'fulfilled' && Array.isArray(playlistsRes.value)
         ? playlistsRes.value
-            .filter((pl: any) => pl?.playlistId && !excludePlaylistSet.has(String(pl.playlistId)))
+            .filter(
+              (pl: any) =>
+                pl?.playlistId &&
+                !excludePlaylistSet.has(String(pl.playlistId)) &&
+                !isArtistDisliked(String(pl?.artist?.name || ''))
+            )
             .slice(0, 8)
             .map((pl: any) => ({
               id: pl.playlistId,
@@ -271,17 +372,24 @@ app.post('/api/ytm/recommendations', async (req, res) => {
             }))
         : [];
 
-    const basisParts: string[] = [];
-    if (seedArtists.length > 0) {
-      basisParts.push(seedArtists.slice(0, 2).join(', '));
+    let basisLabel: string;
+    if (focusTitle) {
+      basisLabel = focusArtist
+        ? `More like "${focusTitle}" · ${focusArtist}`
+        : `More like "${focusTitle}"`;
+    } else {
+      const basisParts: string[] = [];
+      if (seedArtists.length > 0) {
+        basisParts.push(seedArtists.slice(0, 2).join(', '));
+      }
+      if (seedPlaylistTitles.length > 0 && likedMoreArtists.length === 0) {
+        basisParts.push(`"${seedPlaylistTitles[0]}"`);
+      }
+      basisLabel =
+        basisParts.length > 0
+          ? `Tailored to ${basisParts.join(' & ')}`
+          : 'Tailored to your recent listening';
     }
-    if (seedPlaylistTitles.length > 0) {
-      basisParts.push(`"${seedPlaylistTitles[0]}"`);
-    }
-    const basisLabel =
-      basisParts.length > 0
-        ? `Tailored to ${basisParts.join(' & ')}`
-        : 'Tailored to your recent listening';
 
     res.json({ quickPicks, recommendedPlaylists, basisLabel });
   } catch (err) {
@@ -1344,17 +1452,28 @@ class DiscordIpcManager {
     const artwork =
       track.artwork && /^https?:\/\//i.test(track.artwork) ? track.artwork : undefined;
 
+    const formatTimer = (sec: number) => {
+      const m = Math.floor(sec / 60);
+      const s = Math.floor(sec % 60);
+      return `${m}:${s.toString().padStart(2, '0')}`;
+    };
+
+    const progressLabel = ` (${formatTimer(posSec)} / ${formatTimer(durSec)})`;
+    const artistPrefix = `by ${track.artist || 'YT Music Artist'}`;
+    const maxArtistLen = Math.max(10, 128 - progressLabel.length);
+    const combinedState = `${artistPrefix.slice(0, maxArtistLen)}${progressLabel}`;
+
     const activity: Record<string, unknown> = {
       details: (track.title || 'Unknown Track').slice(0, 128),
-      state: `by ${track.artist || 'YT Music Artist'}`.slice(0, 128),
+      state: combinedState.slice(0, 128),
       instance: false,
       assets: {
         ...(artwork ? { large_image: artwork } : {}),
         large_text: (track.album || DISCORD_RPC_TITLE).slice(0, 128),
         ...(this.smallImage ? { small_image: this.smallImage } : {}),
         small_text: track.isPlaying
-          ? `${DISCORD_RPC_TITLE} · Playing`
-          : `${DISCORD_RPC_TITLE} · Paused`,
+          ? `${DISCORD_RPC_TITLE} · ${formatTimer(posSec)} / ${formatTimer(durSec)}`
+          : `${DISCORD_RPC_TITLE} · Paused (${formatTimer(posSec)} / ${formatTimer(durSec)})`,
       },
     };
 

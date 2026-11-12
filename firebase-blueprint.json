@@ -135,6 +135,56 @@
         }
       },
       "required": ["playlistId", "ownerId", "name", "description", "artwork", "trackIds", "createdAt", "updatedAt"]
+    },
+    "TasteFeedback": {
+      "title": "Taste Feedback",
+      "description": "User recommendation preference for a track (not_interested or more_like_this).",
+      "type": "object",
+      "properties": {
+        "trackId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "feedback": {
+          "type": "string",
+          "enum": ["not_interested", "more_like_this"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "artist": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "mood": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "genre": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "youtubeId": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["trackId", "ownerId", "feedback", "title", "artist", "mood", "genre", "updatedAt"]
     }
   },
   "firestore": {
@@ -153,6 +203,10 @@
     "/users/{userId}/recentHistory/{trackId}": {
       "schema": { "$ref": "#/entities/SavedTrack" },
       "description": "Recently played tracks synced across devices."
+    },
+    "/users/{userId}/tasteFeedback/{trackId}": {
+      "schema": { "$ref": "#/entities/TasteFeedback" },
+      "description": "User recommendation feedback (not interested / show more like this)."
     }
   }
 }

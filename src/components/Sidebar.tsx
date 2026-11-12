@@ -59,7 +59,7 @@ export function Sidebar({
   ];
 
   return (
-    <aside className="w-[228px] lg:w-[244px] shrink-0 border-r border-black/10 dark:border-white/[0.07] bg-zinc-50/70 dark:bg-[#17171a]/80 backdrop-blur-xl flex flex-col justify-between select-none">
+    <aside className="w-[228px] lg:w-[244px] shrink-0 rounded-xl border border-black/[0.06] dark:border-white/[0.04] bg-white dark:bg-[#121212] flex flex-col justify-between select-none overflow-hidden">
       <div className="p-3 space-y-5 overflow-y-auto flex-1">
         {/* Primary Navigation */}
         <nav aria-label="Primary navigation" className="space-y-1">

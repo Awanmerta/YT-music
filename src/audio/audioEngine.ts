@@ -48,19 +48,19 @@ class MusicAudioEngine {
       this.eqInput = this.ctx.createGain();
       this.eqInput.gain.value = 1;
 
-      const bandConfigs: Array<{ freq: number; type: BiquadFilterType }> = [
-        { freq: 60, type: 'lowshelf' },
-        { freq: 230, type: 'peaking' },
-        { freq: 910, type: 'peaking' },
-        { freq: 3600, type: 'peaking' },
-        { freq: 14000, type: 'highshelf' },
+      const bandConfigs: Array<{ freq: number; type: BiquadFilterType; q: number }> = [
+        { freq: 80, type: 'lowshelf', q: 1.0 },
+        { freq: 250, type: 'peaking', q: 1.4 },
+        { freq: 1000, type: 'peaking', q: 1.4 },
+        { freq: 4000, type: 'peaking', q: 1.4 },
+        { freq: 12000, type: 'highshelf', q: 1.0 },
       ];
 
       this.filters = bandConfigs.map((cfg) => {
         const filter = this.ctx!.createBiquadFilter();
         filter.type = cfg.type;
         filter.frequency.value = cfg.freq;
-        filter.Q.value = 1.1;
+        filter.Q.value = cfg.q;
         filter.gain.value = 0;
         return filter;
       });

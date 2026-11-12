@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, session, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, session, shell } = require('electron');
 const { spawn, execFile } = require('child_process');
 const fs = require('fs');
 const http = require('http');
@@ -202,17 +202,28 @@ function createWindow() {
       ? path.join(__dirname, '..', 'public', 'icon.ico')
       : path.join(__dirname, '..', 'public', 'pwa-512x512.png');
 
+  const isMac = process.platform === 'darwin';
   const win = new BrowserWindow({
     width: 1360,
     height: 860,
     minWidth: 960,
     minHeight: 640,
     title: 'YT Music for Windows 11',
-    backgroundColor: '#141416',
-    ...(process.platform === 'win32' ? { backgroundMaterial: 'mica' } : {}),
+    backgroundColor: '#000000',
+    titleBarStyle: isMac ? 'hiddenInset' : 'hidden',
+    ...(!isMac
+      ? {
+          titleBarOverlay: {
+            color: '#000000',
+            symbolColor: '#d4d4d8',
+            height: 52,
+          },
+        }
+      : {}),
     autoHideMenuBar: true,
     icon: iconPath,
     webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
       nodeIntegration: false,
       contextIsolation: true,
     },
@@ -221,6 +232,29 @@ function createWindow() {
   attachWindowHandlers(win);
   win.loadURL(APP_URL);
 }
+
+ipcMain.on('ytm:set-theme', (event, theme) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (!win || win.isDestroyed()) return;
+  const isLight = theme === 'light';
+  const bg = isLight ? '#eff0f3' : '#000000';
+  try {
+    win.setBackgroundColor(bg);
+  } catch {
+    // ignore
+  }
+  if (process.platform !== 'darwin' && typeof win.setTitleBarOverlay === 'function') {
+    try {
+      win.setTitleBarOverlay({
+        color: bg,
+        symbolColor: isLight ? '#27272a' : '#d4d4d8',
+        height: 52,
+      });
+    } catch {
+      // ignore
+    }
+  }
+});
 
 app.on('browser-window-created', (_event, win) => {
   attachWindowHandlers(win);

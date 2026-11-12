@@ -57,3 +57,17 @@ export interface EqBand {
 }
 
 export type EqPresetName = 'Flat' | 'Bass Boost' | 'Vocal' | 'Electronic' | 'Studio';
+
+export type TasteFeedbackType = 'not_interested' | 'more_like_this';
+
+export interface TasteFeedbackEntry {
+  trackId: string;
+  feedback: TasteFeedbackType;
+  title: string;
+  artist: string;
+  mood: Exclude<MoodCategory, 'All'>;
+  genre: string;
+  youtubeId?: string;
+  updatedAt: number;
+}
+

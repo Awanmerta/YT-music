@@ -4,8 +4,11 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Copy,
   Download,
+  Home,
   Keyboard,
+  LayoutGrid,
   Loader2,
   LogIn,
   LogOut,
@@ -14,14 +17,21 @@ import {
   Moon,
   Palette,
   PictureInPicture2,
+  Pipette,
   RefreshCw,
   RotateCcw,
   Search,
   Sun,
   X,
 } from 'lucide-react';
-import { ACCENT_PRESETS, DEFAULT_ACCENT_COLOR, normalizeHexColor } from '../utils/accentColor';
+import {
+  ACCENT_PRESETS,
+  DEFAULT_ACCENT_COLOR,
+  isValidHexColor,
+  normalizeHexColor,
+} from '../utils/accentColor';
 import { downloadProjectZip } from '../utils/downloadZip';
+import { Tooltip } from './Tooltip';
 
 interface TitleBarProps {
   searchQuery: string;
@@ -31,6 +41,10 @@ interface TitleBarProps {
   canGoForward: boolean;
   onBack: () => void;
   onForward: () => void;
+  onGoHome?: () => void;
+  onOpenBrowse?: () => void;
+  isHomeActive?: boolean;
+  isExploreActive?: boolean;
   theme: 'dark' | 'light';
   onSetTheme: (theme: 'dark' | 'light') => void;
   accentColor: string;
@@ -66,6 +80,10 @@ export function TitleBar({
   canGoForward,
   onBack,
   onForward,
+  onGoHome,
+  onOpenBrowse,
+  isHomeActive = false,
+  isExploreActive = false,
   theme,
   onSetTheme,
   accentColor,
@@ -100,6 +118,108 @@ export function TitleBar({
   const [zipState, setZipState] = useState<'idle' | 'loading' | 'done'>('idle');
   const accountRef = useRef<HTMLDivElement>(null);
   const appearanceRef = useRef<HTMLDivElement>(null);
+  const colorInputRef = useRef<HTMLInputElement>(null);
+
+  const isElectronDesktop = Boolean(
+    typeof window !== 'undefined' && window.ytmDesktop?.isElectron
+  );
+  const isMacDesktop = Boolean(
+    typeof window !== 'undefined' && window.ytmDesktop?.platform === 'darwin'
+  );
+  const [wcoRightInset, setWcoRightInset] = useState<number>(() => {
+    if (typeof window === 'undefined') return 0;
+    const wco = navigator.windowControlsOverlay;
+    if (wco?.visible) {
+      const rect = wco.getTitlebarAreaRect();
+      return Math.max(0, Math.round(window.innerWidth - (rect.x + rect.width)));
+    }
+    return window.ytmDesktop?.isElectron && window.ytmDesktop.platform !== 'darwin' ? 138 : 0;
+  });
+  const [wcoVisible, setWcoVisible] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return Boolean(navigator.windowControlsOverlay?.visible || window.ytmDesktop?.isElectron);
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const updateWco = () => {
+      const wco = navigator.windowControlsOverlay;
+      if (wco?.visible) {
+        const rect = wco.getTitlebarAreaRect();
+        setWcoVisible(true);
+        setWcoRightInset(Math.max(0, Math.round(window.innerWidth - (rect.x + rect.width))));
+      } else if (window.ytmDesktop?.isElectron) {
+        setWcoVisible(true);
+        setWcoRightInset(window.ytmDesktop.platform === 'darwin' ? 0 : 138);
+      } else {
+        setWcoVisible(false);
+        setWcoRightInset(0);
+      }
+    };
+    updateWco();
+    const wco = navigator.windowControlsOverlay;
+    wco?.addEventListener('geometrychange', updateWco);
+    window.addEventListener('resize', updateWco);
+    return () => {
+      wco?.removeEventListener('geometrychange', updateWco);
+      window.removeEventListener('resize', updateWco);
+    };
+  }, []);
+
+  const [hexInput, setHexInput] = useState(() => normalizeHexColor(accentColor).toUpperCase());
+  const [hexCopied, setHexCopied] = useState(false);
+
+  useEffect(() => {
+    setHexInput(normalizeHexColor(accentColor).toUpperCase());
+  }, [accentColor]);
+
+  const handleHexChange = (val: string) => {
+    setHexInput(val);
+    if (isValidHexColor(val)) {
+      onAccentColorChange(normalizeHexColor(val));
+    }
+  };
+
+  const handleHexBlur = () => {
+    if (isValidHexColor(hexInput)) {
+      const norm = normalizeHexColor(hexInput).toUpperCase();
+      setHexInput(norm);
+      onAccentColorChange(norm);
+    } else {
+      setHexInput(normalizeHexColor(accentColor).toUpperCase());
+    }
+  };
+
+  const handleCopyHex = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    const current = normalizeHexColor(accentColor).toUpperCase();
+    try {
+      await navigator.clipboard.writeText(current);
+      setHexCopied(true);
+      setTimeout(() => setHexCopied(false), 1500);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleEyeDropper = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (typeof window !== 'undefined' && 'EyeDropper' in window) {
+      try {
+        const eyeDropper = new (window as any).EyeDropper();
+        const result = await eyeDropper.open();
+        if (result?.sRGBHex) {
+          const hex = normalizeHexColor(result.sRGBHex).toUpperCase();
+          setHexInput(hex);
+          onAccentColorChange(hex);
+        }
+      } catch {
+        // user cancelled eyedropper
+      }
+    } else {
+      colorInputRef.current?.click();
+    }
+  };
 
   const handleDownloadZip = async () => {
     if (zipState === 'loading') return;
@@ -155,155 +275,207 @@ export function TitleBar({
   const userInitial = (ytChannelTitle?.trim() || 'YT').charAt(0).toUpperCase();
 
   return (
-    <header className="h-12 shrink-0 flex items-center justify-between gap-4 px-3 border-b border-black/10 dark:border-white/[0.08] bg-white/75 dark:bg-[#1b1b1e]/85 backdrop-blur-2xl select-none z-30">
-      {/* Left: Windows 11 App Icon + Title + History Navigation */}
-      <div className="flex items-center gap-2.5 min-w-0 shrink-0">
-        <div className="flex items-center gap-2 pl-1">
-          <div className="w-6 h-6 rounded-full bg-rose-600 flex items-center justify-center text-white shadow-sm shrink-0">
-            <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 fill-current" aria-hidden="true">
-              <circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" strokeWidth="2.2" />
-              <polygon points="10,8.5 16,12 10,15.5" />
+    <header
+      className={`h-[52px] shrink-0 flex items-center justify-between gap-3 bg-transparent select-none z-30 app-drag-region ${
+        isMacDesktop ? 'pl-20' : 'pl-3.5'
+      }`}
+      style={{
+        paddingRight: wcoVisible && wcoRightInset > 0 ? `${wcoRightInset + 10}px` : '14px',
+      }}
+    >
+      {/* Left: App Mark + Spotify History Navigation */}
+      <div className="flex items-center gap-1.5 min-w-0 shrink-0 app-no-drag">
+        <Tooltip content="YT Music Home" side="bottom">
+          <button
+            type="button"
+            onClick={onGoHome}
+            aria-label="YT Music Home"
+            className="w-8 h-8 rounded-full flex items-center justify-center text-zinc-700 dark:text-zinc-200 hover:bg-black/5 dark:hover:bg-white/10 hover:text-zinc-950 dark:hover:text-white active:scale-95 transition-all shrink-0"
+          >
+            <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden="true">
+              <circle cx="12" cy="12" r="10" fill="currentColor" opacity="0.14" />
+              <circle cx="12" cy="12" r="9.2" fill="none" stroke="currentColor" strokeWidth="1.8" />
+              <polygon points="10,8.5 16,12 10,15.5" fill="currentColor" />
             </svg>
-          </div>
-          <span className="font-display text-[13px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-100 whitespace-nowrap">
-            YT Music
-          </span>
-        </div>
+          </button>
+        </Tooltip>
 
-        <div className="flex items-center gap-0.5 ml-2">
-          <button
-            type="button"
-            onClick={isNowPlayingOpen ? onCloseNowPlaying : onBack}
-            disabled={!isNowPlayingOpen && !canGoBack}
-            title="Back"
-            aria-label="Navigate back"
-            className="w-8 h-8 flex items-center justify-center rounded-md text-zinc-600 dark:text-zinc-300 hover:bg-black/[0.06] dark:hover:bg-white/[0.08] disabled:opacity-30 disabled:pointer-events-none transition-colors"
-          >
-            <ChevronLeft size={16} />
-          </button>
-          <button
-            type="button"
-            onClick={onForward}
-            disabled={!canGoForward}
-            title="Forward"
-            aria-label="Navigate forward"
-            className="w-8 h-8 flex items-center justify-center rounded-md text-zinc-600 dark:text-zinc-300 hover:bg-black/[0.06] dark:hover:bg-white/[0.08] disabled:opacity-30 disabled:pointer-events-none transition-colors"
-          >
-            <ChevronRight size={16} />
-          </button>
+        <div className="flex items-center gap-0.5 ml-0.5">
+          <Tooltip content="Go back" side="bottom">
+            <button
+              type="button"
+              onClick={isNowPlayingOpen ? onCloseNowPlaying : onBack}
+              disabled={!isNowPlayingOpen && !canGoBack}
+              aria-label="Navigate back"
+              className="w-8 h-8 rounded-full flex items-center justify-center text-zinc-700 dark:text-zinc-300 hover:bg-black/5 dark:hover:bg-white/10 hover:text-zinc-950 dark:hover:text-white active:scale-95 disabled:opacity-30 disabled:pointer-events-none transition-all duration-150"
+            >
+              <ChevronLeft size={19} />
+            </button>
+          </Tooltip>
+          <Tooltip content="Go forward" side="bottom">
+            <button
+              type="button"
+              onClick={onForward}
+              disabled={!canGoForward}
+              aria-label="Navigate forward"
+              className="w-8 h-8 rounded-full flex items-center justify-center text-zinc-700 dark:text-zinc-300 hover:bg-black/5 dark:hover:bg-white/10 hover:text-zinc-950 dark:hover:text-white active:scale-95 disabled:opacity-30 disabled:pointer-events-none transition-all duration-150"
+            >
+              <ChevronRight size={19} />
+            </button>
+          </Tooltip>
         </div>
       </div>
 
-      {/* Center: Fluent Search & YouTube URL Input */}
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          onSearchSubmit(searchQuery);
-        }}
-        className="flex-1 max-w-xl"
-      >
-        <div className="relative flex items-center">
-          <Search
-            size={15}
-            className="absolute left-3 text-zinc-400 dark:text-zinc-500 pointer-events-none"
-          />
-          <input
-            ref={inputRef}
-            type="text"
-            value={searchQuery}
-            onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="Search YT Music songs, artists, or paste URL (Ctrl+K)"
-            aria-label="Search YT Music or paste URL"
-            className="w-full h-8 pl-9 pr-8 text-[13px] rounded-md bg-black/[0.05] dark:bg-white/[0.06] border border-black/10 dark:border-white/[0.08] text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-500 dark:placeholder:text-zinc-400 focus:outline-none focus:border-rose-500/70 focus:bg-white dark:focus:bg-[#252529] transition-colors"
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => onSearchChange('')}
-              aria-label="Clear search"
-              className="absolute right-2 w-5 h-5 flex items-center justify-center rounded text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
-            >
-              <X size={13} />
-            </button>
-          )}
-        </div>
-      </form>
+      {/* Center: Spotify Home Circle + Pill Search Capsule */}
+      <div className="flex-1 max-w-[540px] flex items-center justify-center gap-2 min-w-0 app-no-drag">
+        <Tooltip content="Home" side="bottom">
+          <button
+            type="button"
+            onClick={onGoHome}
+            aria-label="Home"
+            className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-all duration-150 hover:scale-105 active:scale-95 ${
+              isHomeActive
+                ? 'bg-zinc-900 text-white dark:bg-[#282828] dark:text-white shadow-sm'
+                : 'bg-white/90 dark:bg-[#1f1f1f] text-zinc-600 dark:text-zinc-300 hover:bg-white dark:hover:bg-[#2a2a2a] hover:text-zinc-950 dark:hover:text-white border border-black/[0.06] dark:border-transparent'
+            }`}
+          >
+            <Home size={18} />
+          </button>
+        </Tooltip>
 
-      {/* Right: Account, Desktop Utility & Windows 11 Caption Controls */}
-      <div className="flex items-center gap-1 shrink-0">
-        <button
-          type="button"
-          onClick={handleDownloadZip}
-          disabled={zipState === 'loading'}
-          aria-label="Download"
-          className="w-8 h-8 flex items-center justify-center rounded-md text-zinc-600 dark:text-zinc-300 hover:bg-black/[0.06] dark:hover:bg-white/[0.08] disabled:opacity-50 transition-colors"
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            onSearchSubmit(searchQuery);
+          }}
+          className="flex-1 min-w-0"
         >
-          {zipState === 'loading' ? (
-            <Loader2 size={15} className="animate-spin" />
-          ) : zipState === 'done' ? (
-            <Check size={15} className="text-emerald-500" />
-          ) : (
-            <Download size={15} />
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={onOpenDiscordRpc}
-          title="Discord Rich Presence (Amerta's)"
-          aria-label="Discord Rich Presence"
-          className="relative w-8 h-8 flex items-center justify-center rounded-md text-zinc-600 dark:text-zinc-300 hover:bg-black/[0.06] dark:hover:bg-white/[0.08] transition-colors"
-        >
-          <svg viewBox="0 0 24 24" className="w-4 h-4 fill-current" aria-hidden="true">
-            <path d="M20.317 4.37a19.791 19.791 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994.021-.041.001-.09-.041-.106a13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.028zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z" />
-          </svg>
-          {discordRpcStatus !== 'disabled' && (
-            <span
-              className={`absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full ${
-                discordRpcStatus === 'connected'
-                  ? 'bg-emerald-500'
-                  : discordRpcStatus === 'error'
-                    ? 'bg-rose-500'
-                    : 'bg-amber-400'
-              }`}
+          <div className="relative h-9 rounded-full bg-white/90 dark:bg-[#1f1f1f] hover:bg-white dark:hover:bg-[#262626] focus-within:bg-white dark:focus-within:bg-[#242424] border border-black/[0.08] dark:border-white/[0.06] focus-within:ring-2 focus-within:ring-zinc-900/80 dark:focus-within:ring-white/85 flex items-center pl-3.5 pr-2 gap-2.5 transition-all duration-150 group shadow-xs dark:shadow-none">
+            <Search
+              size={18}
+              className="text-zinc-500 dark:text-zinc-400 group-focus-within:text-zinc-900 dark:group-focus-within:text-white shrink-0 transition-colors pointer-events-none"
             />
-          )}
-        </button>
+            <input
+              ref={inputRef}
+              type="text"
+              value={searchQuery}
+              onChange={(e) => onSearchChange(e.target.value)}
+              placeholder="What do you want to play? (Ctrl+K)"
+              aria-label="What do you want to play?"
+              className="w-full min-w-0 bg-transparent text-[13px] font-medium text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-500 dark:placeholder:text-zinc-400 focus:outline-none"
+            />
+            {searchQuery ? (
+              <button
+                type="button"
+                onClick={() => onSearchChange('')}
+                aria-label="Clear search"
+                className="w-6 h-6 flex items-center justify-center rounded-full text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10 transition-colors shrink-0"
+              >
+                <X size={14} />
+              </button>
+            ) : (
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="w-px h-5 bg-black/10 dark:bg-white/15" aria-hidden="true" />
+                <Tooltip content="Browse & Explore" side="bottom">
+                  <button
+                    type="button"
+                    onClick={onOpenBrowse}
+                    aria-label="Browse and Explore"
+                    className={`w-7 h-7 flex items-center justify-center rounded-full transition-colors ${
+                      isExploreActive
+                        ? 'text-rose-600 dark:text-white bg-black/5 dark:bg-white/10'
+                        : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10'
+                    }`}
+                  >
+                    <LayoutGrid size={16} />
+                  </button>
+                </Tooltip>
+              </div>
+            )}
+          </div>
+        </form>
+      </div>
 
-        <button
-          type="button"
-          onClick={onOpenShortcuts}
-          title="Keyboard shortcuts"
-          aria-label="Keyboard shortcuts"
-          className="w-8 h-8 flex items-center justify-center rounded-md text-zinc-600 dark:text-zinc-300 hover:bg-black/[0.06] dark:hover:bg-white/[0.08] transition-colors"
-        >
-          <Keyboard size={15} />
-        </button>
+      {/* Right: Utility Actions, Profile Circle & Window Controls */}
+      <div className="flex items-center gap-1 shrink-0 app-no-drag">
+        <Tooltip content="Download Project ZIP" side="bottom">
+          <button
+            type="button"
+            onClick={handleDownloadZip}
+            disabled={zipState === 'loading'}
+            aria-label="Download project files"
+            className="w-8 h-8 flex items-center justify-center rounded-full text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10 active:scale-95 disabled:opacity-50 transition-all duration-150"
+          >
+            {zipState === 'loading' ? (
+              <Loader2 size={15} className="animate-spin" />
+            ) : zipState === 'done' ? (
+              <Check size={15} className="text-emerald-500" />
+            ) : (
+              <Download size={15} />
+            )}
+          </button>
+        </Tooltip>
+
+        <Tooltip content="Discord Rich Presence (Amerta's)" side="bottom">
+          <button
+            type="button"
+            onClick={onOpenDiscordRpc}
+            aria-label="Discord Rich Presence"
+            className="relative w-8 h-8 flex items-center justify-center rounded-full text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10 active:scale-95 transition-all duration-150"
+          >
+            <svg viewBox="0 0 24 24" className="w-4 h-4 fill-current" aria-hidden="true">
+              <path d="M20.317 4.37a19.791 19.791 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994.021-.041.001-.09-.041-.106a13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.028zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z" />
+            </svg>
+            {discordRpcStatus !== 'disabled' && (
+              <span
+                className={`absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full ${
+                  discordRpcStatus === 'connected'
+                    ? 'bg-emerald-500'
+                    : discordRpcStatus === 'error'
+                      ? 'bg-rose-500'
+                      : 'bg-amber-400'
+                }`}
+              />
+            )}
+          </button>
+        </Tooltip>
+
+        <Tooltip content="Keyboard Shortcuts" side="bottom">
+          <button
+            type="button"
+            onClick={onOpenShortcuts}
+            aria-label="Keyboard shortcuts"
+            className="w-8 h-8 flex items-center justify-center rounded-full text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10 active:scale-95 transition-all duration-150"
+          >
+            <Keyboard size={15} />
+          </button>
+        </Tooltip>
 
         {/* Appearance: Accent Color Picker + Light / Dark Mode Switcher */}
         <div className="relative" ref={appearanceRef}>
-          <button
-            type="button"
-            onClick={() => setAppearanceOpen((prev) => !prev)}
-            title="Theme & accent color"
-            aria-label="Open theme and accent color selector"
-            aria-expanded={appearanceOpen}
-            className={`relative w-8 h-8 flex items-center justify-center rounded-md transition-colors ${
-              appearanceOpen
-                ? 'bg-black/[0.08] dark:bg-white/[0.12] text-zinc-950 dark:text-white'
-                : 'text-zinc-600 dark:text-zinc-300 hover:bg-black/[0.06] dark:hover:bg-white/[0.08]'
-            }`}
-          >
-            <Palette size={15} />
-            <span
-              className="absolute bottom-1 right-1 w-2 h-2 rounded-full ring-1 ring-white dark:ring-[#1b1b1e]"
-              style={{ backgroundColor: accentColor }}
-              aria-hidden="true"
-            />
-          </button>
+          <Tooltip content="Theme & Accent Color" side="bottom">
+            <button
+              type="button"
+              onClick={() => setAppearanceOpen((prev) => !prev)}
+              aria-label="Open theme and accent color selector"
+              aria-expanded={appearanceOpen}
+              className={`relative w-8 h-8 flex items-center justify-center rounded-full transition-all duration-150 active:scale-95 ${
+                appearanceOpen
+                  ? 'bg-black/10 dark:bg-white/15 text-zinc-950 dark:text-white'
+                  : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10'
+              }`}
+            >
+              <Palette size={15} />
+              <span
+                className="absolute bottom-1 right-1 w-2 h-2 rounded-full ring-1 ring-white dark:ring-black"
+                style={{ backgroundColor: accentColor }}
+                aria-hidden="true"
+              />
+            </button>
+          </Tooltip>
 
           {appearanceOpen && (
-            <div className="absolute right-0 top-full mt-2 w-64 rounded-xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#232328] shadow-2xl p-3.5 z-50 space-y-3.5">
+            <div className="absolute right-0 top-full mt-2 w-72 rounded-xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#232328] shadow-2xl p-3.5 z-50 space-y-3.5">
               {/* Light / Dark Mode Switcher */}
               <div>
                 <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 mb-2">
@@ -355,7 +527,7 @@ export function TitleBar({
                   )}
                 </div>
 
-                <div className="flex items-center justify-between gap-1.5 mb-2.5">
+                <div className="flex items-center justify-between gap-1.5 mb-3">
                   {ACCENT_PRESETS.map((preset) => {
                     const active = normalizeHexColor(accentColor) === preset.hex;
                     return (
@@ -378,23 +550,99 @@ export function TitleBar({
                   })}
                 </div>
 
-                <label className="flex items-center justify-between gap-2.5 px-2.5 h-9 rounded-lg border border-black/10 dark:border-white/10 bg-black/[0.03] dark:bg-white/[0.04] hover:bg-black/[0.05] dark:hover:bg-white/[0.07] cursor-pointer transition-colors">
-                  <span className="flex items-center gap-2 min-w-0">
-                    <input
-                      type="color"
-                      value={normalizeHexColor(accentColor)}
-                      onChange={(e) => onAccentColorChange(e.target.value)}
-                      aria-label="Pick custom accent color"
-                      className="w-5 h-5 rounded cursor-pointer border-0 bg-transparent p-0"
-                    />
-                    <span className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
-                      Custom picker
-                    </span>
-                  </span>
-                  <span className="text-[11px] font-mono uppercase text-zinc-500 dark:text-zinc-400">
-                    {normalizeHexColor(accentColor)}
-                  </span>
-                </label>
+                {/* Interactive Custom HEX Input & Color Swatch */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] text-zinc-500 dark:text-zinc-400">
+                    <span>Custom Picker / HEX</span>
+                    {hexCopied ? (
+                      <span className="text-[10.5px] font-medium text-emerald-500 flex items-center gap-1">
+                        <Check size={11} /> Copied!
+                      </span>
+                    ) : (
+                      <span className="text-[10.5px] text-zinc-400 dark:text-zinc-500">
+                        Ketik / copas HEX
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2 p-1.5 rounded-lg border border-black/10 dark:border-white/10 bg-black/[0.03] dark:bg-black/25 focus-within:border-rose-500/70 dark:focus-within:border-white/40 focus-within:ring-1 focus-within:ring-rose-500/50 transition-colors">
+                    {/* Swatch & Color Picker Button */}
+                    <div
+                      className="relative w-7 h-7 shrink-0 rounded-md overflow-hidden border border-black/15 dark:border-white/20 shadow-xs flex items-center justify-center cursor-pointer group"
+                      title="Klik untuk buka color picker"
+                      onClick={() => colorInputRef.current?.click()}
+                    >
+                      <div
+                        className="w-full h-full"
+                        style={{ backgroundColor: normalizeHexColor(accentColor) }}
+                      />
+                      <input
+                        ref={colorInputRef}
+                        type="color"
+                        value={normalizeHexColor(accentColor)}
+                        onChange={(e) => {
+                          const hex = e.target.value.toUpperCase();
+                          setHexInput(hex);
+                          onAccentColorChange(hex);
+                        }}
+                        style={{ colorScheme: theme }}
+                        aria-label="Pick custom accent color"
+                        className="absolute inset-0 opacity-0 w-full h-full cursor-pointer"
+                      />
+                      <Pipette
+                        size={12}
+                        className="absolute text-white drop-shadow pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity"
+                      />
+                    </div>
+
+                    {/* Editable HEX text input */}
+                    <div className="flex-1 min-w-0">
+                      <input
+                        type="text"
+                        value={hexInput}
+                        onChange={(e) => handleHexChange(e.target.value)}
+                        onBlur={handleHexBlur}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                        }}
+                        placeholder="#RRGGBB"
+                        maxLength={9}
+                        spellCheck={false}
+                        aria-label="Hex color code input"
+                        className="w-full bg-transparent font-mono text-xs font-semibold uppercase text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none"
+                      />
+                    </div>
+
+                    {/* Screen Eyedropper (if browser supports EyeDropper API) */}
+                    {typeof window !== 'undefined' && 'EyeDropper' in window && (
+                      <button
+                        type="button"
+                        onClick={handleEyeDropper}
+                        title="Ambil warna dari layar (Eyedropper)"
+                        aria-label="Pick color from screen"
+                        className="w-6 h-6 flex items-center justify-center rounded text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
+                      >
+                        <Pipette size={13} />
+                      </button>
+                    )}
+
+                    {/* Copy Button */}
+                    <button
+                      type="button"
+                      onClick={handleCopyHex}
+                      title="Copy kode HEX"
+                      aria-label="Copy HEX code to clipboard"
+                      className="h-6 px-1.5 flex items-center gap-1 rounded text-[11px] font-medium text-zinc-600 dark:text-zinc-300 hover:bg-black/5 dark:hover:bg-white/10 transition-colors shrink-0"
+                    >
+                      {hexCopied ? (
+                        <Check size={12} className="text-emerald-500" />
+                      ) : (
+                        <Copy size={12} />
+                      )}
+                      <span>Copy</span>
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
           )}
@@ -403,37 +651,36 @@ export function TitleBar({
         {/* Account Sign-In / Profile Menu */}
         <div className="relative" ref={accountRef}>
           {!authReady ? (
-            <div className="w-8 h-8 rounded-full bg-black/10 dark:bg-white/10 animate-pulse mx-1" />
+            <div className="w-8 h-8 rounded-full bg-black/10 dark:bg-white/10 animate-pulse mx-0.5" />
           ) : user || ytChannelTitle ? (
-            <button
-              type="button"
-              onClick={() => setAccountOpen((prev) => !prev)}
-              aria-label="Open account menu"
-              className="flex items-center gap-2 h-8 pl-1 pr-2 rounded-full hover:bg-black/[0.06] dark:hover:bg-white/[0.08] transition-colors"
-            >
-              {effectiveAvatar && !avatarFailed ? (
-                <img
-                  src={effectiveAvatar}
-                  alt={effectiveName}
-                  referrerPolicy="no-referrer"
-                  onError={() => setAvatarFailed(true)}
-                  className="w-6 h-6 rounded-full object-cover border border-black/10 dark:border-white/15"
-                />
-              ) : (
-                <span className="w-6 h-6 rounded-full bg-rose-600 text-white text-xs font-semibold flex items-center justify-center">
-                  {userInitial}
-                </span>
-              )}
-              <span className="hidden lg:inline text-xs font-medium text-zinc-800 dark:text-zinc-200 max-w-[130px] truncate">
-                {effectiveName}
-              </span>
-            </button>
+            <Tooltip content={effectiveName} side="bottom">
+              <button
+                type="button"
+                onClick={() => setAccountOpen((prev) => !prev)}
+                aria-label="Open account menu"
+                className="w-9 h-9 rounded-full bg-white/90 dark:bg-[#1f1f1f] border border-black/[0.08] dark:border-white/[0.08] flex items-center justify-center hover:scale-105 active:scale-95 transition-all"
+              >
+                {effectiveAvatar && !avatarFailed ? (
+                  <img
+                    src={effectiveAvatar}
+                    alt={effectiveName}
+                    referrerPolicy="no-referrer"
+                    onError={() => setAvatarFailed(true)}
+                    className="w-7 h-7 rounded-full object-cover"
+                  />
+                ) : (
+                  <span className="w-7 h-7 rounded-full bg-rose-600 text-white text-xs font-semibold flex items-center justify-center">
+                    {userInitial}
+                  </span>
+                )}
+              </button>
+            </Tooltip>
           ) : (
             <button
               type="button"
               onClick={onSignIn}
               disabled={isAuthBusy}
-              className="flex items-center gap-1.5 h-8 px-3 rounded-md bg-zinc-900 dark:bg-white text-white dark:text-zinc-950 hover:opacity-90 disabled:opacity-50 text-xs font-semibold transition-opacity whitespace-nowrap shrink-0 mx-0.5"
+              className="flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-zinc-900 dark:bg-white text-white dark:text-zinc-950 hover:scale-105 active:scale-95 disabled:opacity-50 text-xs font-semibold transition-all whitespace-nowrap shrink-0 mx-0.5"
             >
               <LogIn size={13} />
               <span>{isAuthBusy ? 'Signing in...' : 'Sign in'}</span>
@@ -558,27 +805,31 @@ export function TitleBar({
           )}
         </div>
 
-        <div className="w-px h-4 bg-black/10 dark:bg-white/10 mx-1" aria-hidden="true" />
+        <div className="w-px h-4 bg-black/10 dark:bg-white/15 mx-0.5" aria-hidden="true" />
 
-        {/* Native Windows 11 Window Caption Strip */}
-        <button
-          type="button"
-          onClick={onToggleMiniPlayer}
-          title="Switch to Mini Player"
-          aria-label="Switch to Mini Player"
-          className="w-9 h-8 flex items-center justify-center rounded-md text-zinc-600 dark:text-zinc-300 hover:bg-black/[0.06] dark:hover:bg-white/[0.08] transition-colors"
-        >
-          <PictureInPicture2 size={14} />
-        </button>
-        <button
-          type="button"
-          onClick={onToggleMaximize}
-          title={isMaximized ? 'Restore window frame' : 'Fill viewport'}
-          aria-label={isMaximized ? 'Restore window frame' : 'Fill viewport'}
-          className="hidden md:flex w-9 h-8 items-center justify-center rounded-md text-zinc-600 dark:text-zinc-300 hover:bg-black/[0.06] dark:hover:bg-white/[0.08] transition-colors"
-        >
-          {isMaximized ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
-        </button>
+        {/* Integrated Window / Mini-Player Controls */}
+        <Tooltip content="Switch to Mini Player" side="bottom">
+          <button
+            type="button"
+            onClick={onToggleMiniPlayer}
+            aria-label="Switch to Mini Player"
+            className="w-8 h-8 flex items-center justify-center rounded-full text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10 active:scale-95 transition-all duration-150"
+          >
+            <PictureInPicture2 size={14} />
+          </button>
+        </Tooltip>
+        {!(wcoVisible || isElectronDesktop) && (
+          <Tooltip content={isMaximized ? 'Restore window frame' : 'Fill viewport'} side="bottom">
+            <button
+              type="button"
+              onClick={onToggleMaximize}
+              aria-label={isMaximized ? 'Restore window frame' : 'Fill viewport'}
+              className="hidden md:flex w-8 h-8 items-center justify-center rounded-full text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10 active:scale-95 transition-all duration-150"
+            >
+              {isMaximized ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+            </button>
+          </Tooltip>
+        )}
       </div>
     </header>
   );

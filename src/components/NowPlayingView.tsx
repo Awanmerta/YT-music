@@ -20,6 +20,7 @@ interface NowPlayingViewProps {
   onRemoveFromQueue: (trackId: string) => void;
   onSeek: (time: number) => void;
   onRetryLyrics?: () => void;
+  onOpenTrackContextMenu?: (track: Track, x: number, y: number) => void;
   onClose: () => void;
 }
 
@@ -38,6 +39,7 @@ export function NowPlayingView({
   onRemoveFromQueue,
   onSeek,
   onRetryLyrics,
+  onOpenTrackContextMenu,
 }: NowPlayingViewProps) {
   const [mediaMode, setMediaMode] = useState<'artwork' | 'visualizer'>('artwork');
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -110,7 +112,7 @@ export function NowPlayingView({
   }, [activeTab, activeLyricIndex]);
 
   return (
-    <div className="flex-1 overflow-hidden flex flex-col lg:flex-row gap-8 px-6 lg:px-12 py-8 bg-zinc-50/90 dark:bg-[#121214]/95">
+    <div className="flex-1 overflow-hidden flex flex-col lg:flex-row gap-8 px-6 lg:px-12 py-8 rounded-xl border border-black/[0.06] dark:border-white/[0.04] bg-white dark:bg-[#121212]">
       {/* Left Stage: Square Artwork / Visualizer / YouTube Video */}
       <div className="lg:w-[46%] flex flex-col items-center justify-center shrink-0">
         <div className="flex items-center gap-1 p-1 rounded-lg bg-black/[0.05] dark:bg-white/[0.06] border border-black/[0.08] dark:border-white/[0.08] mb-5">
@@ -248,6 +250,12 @@ export function NowPlayingView({
                   return (
                     <div
                       key={`${item.id}-${idx}`}
+                      onContextMenu={(e) => {
+                        if (!onOpenTrackContextMenu) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onOpenTrackContextMenu(item, e.clientX, e.clientY);
+                      }}
                       className={`group flex items-center gap-3 px-3 py-2 rounded-lg transition-colors ${
                         active
                           ? 'bg-rose-500/10 text-rose-600 dark:text-rose-400'
@@ -366,6 +374,12 @@ export function NowPlayingView({
                   key={rel.id}
                   type="button"
                   onClick={() => onPlayTrack(rel)}
+                  onContextMenu={(e) => {
+                    if (!onOpenTrackContextMenu) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onOpenTrackContextMenu(rel, e.clientX, e.clientY);
+                  }}
                   className="w-full flex items-center gap-3 px-3 py-2 rounded-lg hover:bg-black/[0.04] dark:hover:bg-white/[0.05] text-left transition-colors"
                 >
                   <AlbumArtwork

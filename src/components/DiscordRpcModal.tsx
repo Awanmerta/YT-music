@@ -184,7 +184,9 @@ export function DiscordRpcModal({
                 {currentTrack?.title || 'No track selected'}
               </p>
               <p className="text-xs text-zinc-300 truncate">
-                {currentTrack ? `by ${currentTrack.artist}` : 'Play a song to broadcast'}
+                {currentTrack
+                  ? `by ${currentTrack.artist} (${formatTime(currentTime)} / ${formatTime(trackDuration)})`
+                  : 'Play a song to broadcast'}
               </p>
               <p className="text-[11px] text-zinc-400 truncate mt-0.5">
                 {currentTrack?.album || rpcStatus.activityTitle}

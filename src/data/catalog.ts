@@ -414,18 +414,18 @@ export const INITIAL_PLAYLISTS: Playlist[] = [];
 
 export const EQ_PRESETS: Record<EqPresetName, number[]> = {
   Flat: [0, 0, 0, 0, 0],
-  'Bass Boost': [6, 4, 0, 1, 2],
-  Vocal: [-2, 0, 4, 5, 2],
-  Electronic: [5, 3, -1, 3, 5],
-  Studio: [2, 1, 0, 2, 3],
+  'Bass Boost': [11, 7, -1, 2, 4],
+  Vocal: [-4, 0, 7, 8, 4],
+  Electronic: [9, 5, -2, 5, 8],
+  Studio: [3, 2, 0, 3, 5],
 };
 
 export const INITIAL_EQ_BANDS: EqBand[] = [
-  { frequency: 60, label: '60Hz', gain: 0, type: 'lowshelf' },
-  { frequency: 230, label: '230Hz', gain: 0, type: 'peaking' },
-  { frequency: 910, label: '910Hz', gain: 0, type: 'peaking' },
-  { frequency: 3600, label: '3.6kHz', gain: 0, type: 'peaking' },
-  { frequency: 14000, label: '14kHz', gain: 0, type: 'highshelf' },
+  { frequency: 80, label: '80Hz', gain: 0, type: 'lowshelf' },
+  { frequency: 250, label: '250Hz', gain: 0, type: 'peaking' },
+  { frequency: 1000, label: '1kHz', gain: 0, type: 'peaking' },
+  { frequency: 4000, label: '4kHz', gain: 0, type: 'peaking' },
+  { frequency: 12000, label: '12kHz', gain: 0, type: 'highshelf' },
 ];
 
 export function formatTime(seconds: number): string {

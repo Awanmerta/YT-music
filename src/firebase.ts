@@ -23,7 +23,7 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 import { DEFAULT_ARTWORKS } from './data/catalog';
-import { Playlist, Track } from './types/music';
+import { MoodCategory, Playlist, TasteFeedbackEntry, Track } from './types/music';
 
 export const SCOPES = ['https://www.googleapis.com/auth/youtube.readonly'];
 
@@ -296,12 +296,51 @@ export async function deletePlaylistInCloud(uid: string, playlistId: string): Pr
   }
 }
 
+export async function saveTasteFeedbackToCloud(
+  uid: string,
+  entry: TasteFeedbackEntry
+): Promise<void> {
+  const safeUid = sanitizeId(uid);
+  const safeTrackId = sanitizeId(entry.trackId);
+  const path = `users/${safeUid}/tasteFeedback/${safeTrackId}`;
+  try {
+    await setDoc(doc(db, 'users', safeUid, 'tasteFeedback', safeTrackId), {
+      trackId: safeTrackId,
+      ownerId: safeUid,
+      feedback: entry.feedback,
+      title: clampStr(entry.title, 200, 'Untitled'),
+      artist: clampStr(entry.artist, 160, 'Unknown Artist'),
+      mood: clampStr(entry.mood, 40, 'Chill'),
+      genre: clampStr(entry.genre, 60, 'YouTube Music'),
+      ...(entry.youtubeId ? { youtubeId: clampStr(entry.youtubeId, 32) } : {}),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function removeTasteFeedbackFromCloud(
+  uid: string,
+  trackId: string
+): Promise<void> {
+  const safeUid = sanitizeId(uid);
+  const safeTrackId = sanitizeId(trackId);
+  const path = `users/${safeUid}/tasteFeedback/${safeTrackId}`;
+  try {
+    await deleteDoc(doc(db, 'users', safeUid, 'tasteFeedback', safeTrackId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 export function subscribeUserCloudLibrary(
   uid: string,
   callbacks: {
     onLikedChange: (tracks: Track[], ids: string[]) => void;
     onPlaylistsChange: (playlists: Playlist[]) => void;
     onRecentChange: (tracks: Track[], ids: string[]) => void;
+    onTasteFeedbackChange?: (entries: TasteFeedbackEntry[]) => void;
   }
 ): () => void {
   const safeUid = sanitizeId(uid);
@@ -414,9 +453,44 @@ export function subscribeUserCloudLibrary(
     (error) => handleFirestoreError(error, OperationType.LIST, recentPath)
   );
 
+  const feedbackPath = `users/${safeUid}/tasteFeedback`;
+  const feedbackQuery = query(
+    collection(db, 'users', safeUid, 'tasteFeedback'),
+    where('ownerId', '==', safeUid)
+  );
+  const unsubFeedback = callbacks.onTasteFeedbackChange
+    ? onSnapshot(
+        feedbackQuery,
+        (snapshot) => {
+          const entries: TasteFeedbackEntry[] = [];
+          snapshot.forEach((docSnap) => {
+            const d = docSnap.data();
+            const validMoods = ['Focus', 'Late Night', 'Energize', 'Chill', 'Workout'];
+            const mood = validMoods.includes(d.mood)
+              ? (d.mood as Exclude<MoodCategory, 'All'>)
+              : 'Chill';
+            entries.push({
+              trackId: d.trackId,
+              feedback: d.feedback === 'not_interested' ? 'not_interested' : 'more_like_this',
+              title: d.title || 'Untitled',
+              artist: d.artist || 'Unknown Artist',
+              mood,
+              genre: d.genre || 'YouTube Music',
+              youtubeId: d.youtubeId || undefined,
+              updatedAt: d.updatedAt?.toMillis ? d.updatedAt.toMillis() : Date.now(),
+            });
+          });
+          entries.sort((a, b) => b.updatedAt - a.updatedAt);
+          callbacks.onTasteFeedbackChange?.(entries);
+        },
+        (error) => handleFirestoreError(error, OperationType.LIST, feedbackPath)
+      )
+    : () => {};
+
   return () => {
     unsubLiked();
     unsubPlaylists();
     unsubRecent();
+    unsubFeedback();
   };
 }

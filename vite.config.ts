@@ -17,9 +17,10 @@ export default defineConfig(() => {
           name: 'YT Music for Windows 11',
           short_name: 'YT Music',
           description: 'Fluent Windows 11 desktop client for YT Music with live search, synced lyrics, equalizer, and mini-player.',
-          theme_color: '#141416',
-          background_color: '#141416',
+          theme_color: '#000000',
+          background_color: '#000000',
           display: 'standalone',
+          display_override: ['window-controls-overlay', 'standalone'],
           start_url: '/',
           scope: '/',
           icons: [

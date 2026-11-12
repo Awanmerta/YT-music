@@ -10,8 +10,15 @@ export const ACCENT_PRESETS: Array<{ name: string; hex: string }> = [
   { name: 'Magenta', hex: '#db2777' },
 ];
 
+export function isValidHexColor(input: string): boolean {
+  let cleaned = input.trim();
+  if (cleaned.startsWith('#')) cleaned = cleaned.slice(1);
+  return /^[0-9a-f]{6}$/i.test(cleaned) || /^[0-9a-f]{3}$/i.test(cleaned);
+}
+
 export function normalizeHexColor(input: string): string {
-  const cleaned = input.trim().toLowerCase();
+  let cleaned = input.trim().toLowerCase();
+  if (!cleaned.startsWith('#')) cleaned = '#' + cleaned;
   if (/^#[0-9a-f]{6}$/.test(cleaned)) return cleaned;
   if (/^#[0-9a-f]{3}$/.test(cleaned)) {
     const [, r, g, b] = cleaned;

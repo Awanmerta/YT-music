@@ -89,8 +89,8 @@ export function EqualizerPopover({
             <div className="h-28 flex items-center justify-center">
               <input
                 type="range"
-                min={-12}
-                max={12}
+                min={-18}
+                max={18}
                 step={1}
                 value={band.gain}
                 onChange={(e) => onBandChange(idx, Number(e.target.value))}
@@ -98,11 +98,22 @@ export function EqualizerPopover({
                 className="w-24 -rotate-90 accent-rose-600 cursor-pointer"
               />
             </div>
-            <span className="text-[11px] font-mono text-zinc-700 dark:text-zinc-300">
+            <span className="text-[11px] font-mono font-medium text-zinc-700 dark:text-zinc-300">
               {band.label}
             </span>
           </div>
         ))}
+      </div>
+
+      {/* Audio Engine Notice */}
+      <div className="mt-2.5 p-2 rounded-lg bg-black/[0.04] dark:bg-white/[0.04] border border-black/[0.06] dark:border-white/[0.06] text-[11px] text-zinc-500 dark:text-zinc-400 leading-relaxed">
+        <div className="flex items-center gap-1.5 font-medium text-zinc-700 dark:text-zinc-200 mb-0.5">
+          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 inline-block animate-pulse" />
+          <span>±18dB High-Dynamic Range EQ</span>
+        </div>
+        <p>
+          Equalizer aktif pada audio internal / local tracks. Di browser, audio YouTube dilindungi oleh Same-Origin Security (di versi desktop .exe / Electron, audio YouTube di-route langsung via audio sink).
+        </p>
       </div>
 
       {/* Crossfade Controls */}

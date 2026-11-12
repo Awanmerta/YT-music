@@ -25,6 +25,7 @@ import { NowPlayingView } from './components/NowPlayingView';
 import { PlayerBar } from './components/PlayerBar';
 import { Sidebar } from './components/Sidebar';
 import { TitleBar } from './components/TitleBar';
+import { TrackContextMenu, type TrackContextMenuState } from './components/TrackContextMenu';
 import { TrackRow } from './components/TrackRow';
 import { YouTubePlayerBridge } from './components/YouTubePlayerBridge';
 import {
@@ -43,8 +44,10 @@ import {
   deletePlaylistInCloud,
   getYouTubeAccessToken,
   removeLikedTrackFromCloud,
+  removeTasteFeedbackFromCloud,
   saveLikedTrackToCloud,
   saveRecentTrackToCloud,
+  saveTasteFeedbackToCloud,
   signInWithGoogle,
   signInWithYouTube,
   signOutAccount,
@@ -80,6 +83,7 @@ import {
   NowPlayingTab,
   Playlist,
   RepeatMode,
+  TasteFeedbackEntry,
   Track,
 } from './types/music';
 
@@ -134,6 +138,7 @@ const STORAGE_KEYS = {
   eq: 'ytm_win11_eq',
   crossfade: 'ytm_win11_crossfade',
   tracksCache: 'ytm_win11_tracks_cache',
+  tasteFeedback: 'ytm_win11_taste_feedback',
 };
 
 function normalizeApiTrack(raw: any): Track {
@@ -183,6 +188,13 @@ export default function App() {
       root.classList.remove('dark');
     }
     localStorage.setItem(STORAGE_KEYS.theme, theme);
+
+    const bgHex = theme === 'dark' ? '#000000' : '#eff0f3';
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', bgHex);
+    }
+    window.ytmDesktop?.setTheme(theme);
   }, [theme]);
 
   useEffect(() => {
@@ -267,6 +279,19 @@ export default function App() {
     return [];
   });
 
+  const [tasteFeedback, setTasteFeedback] = useState<Record<string, TasteFeedbackEntry>>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.tasteFeedback);
+      if (saved) {
+        const parsed = JSON.parse(saved) as Record<string, TasteFeedbackEntry>;
+        if (parsed && typeof parsed === 'object') return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    return {};
+  });
+
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.playlists, JSON.stringify(playlists));
   }, [playlists]);
@@ -279,12 +304,22 @@ export default function App() {
     localStorage.setItem(STORAGE_KEYS.recent, JSON.stringify(recentIds));
   }, [recentIds]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.tasteFeedback, JSON.stringify(tasteFeedback));
+    } catch {
+      // ignore quota
+    }
+  }, [tasteFeedback]);
+
   // Live YT Music Home, Personalized Recommendations & Search State
   const [ytmHomeSections, setYtmHomeSections] = useState<YtmHomeSection[]>([]);
   const [ytmHomeQuickPicks, setYtmHomeQuickPicks] = useState<Track[]>([]);
   const [ytmMoodQuickPicks, setYtmMoodQuickPicks] = useState<Track[]>([]);
   const [ytmRecommendedPlaylists, setYtmRecommendedPlaylists] = useState<YtmSearchPlaylist[]>([]);
   const [recommendationBasis, setRecommendationBasis] = useState<string | null>(null);
+  const [activeSimilarityFocus, setActiveSimilarityFocus] = useState<Track | null>(null);
+  const [trackContextMenu, setTrackContextMenu] = useState<TrackContextMenuState | null>(null);
   const [isRefreshingRecommendations, setIsRefreshingRecommendations] = useState(false);
   const [recommendationRefreshNonce, setRecommendationRefreshNonce] = useState(0);
   const [isLoadingHome, setIsLoadingHome] = useState(true);
@@ -347,11 +382,16 @@ export default function App() {
     activityTitle: "Amerta's",
   });
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [toastAction, setToastAction] = useState<{ label: string; onClick: () => void } | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
 
-  const showToast = useCallback((msg: string) => {
-    setToastMessage(msg);
-  }, []);
+  const showToast = useCallback(
+    (msg: string, action?: { label: string; onClick: () => void } | null) => {
+      setToastMessage(msg);
+      setToastAction(action ?? null);
+    },
+    []
+  );
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (firebaseUser) => {
@@ -405,6 +445,19 @@ export default function App() {
       onRecentChange: (cloudTracks, ids) => {
         mergeTracks(cloudTracks);
         if (ids.length > 0) setRecentIds(ids);
+      },
+      onTasteFeedbackChange: (entries) => {
+        if (entries.length === 0) return;
+        setTasteFeedback((prev) => {
+          const next = { ...prev };
+          for (const entry of entries) {
+            const existing = next[entry.trackId];
+            if (!existing || entry.updatedAt >= existing.updatedAt) {
+              next[entry.trackId] = entry;
+            }
+          }
+          return next;
+        });
       },
     });
     return () => unsub();
@@ -750,9 +803,12 @@ export default function App() {
 
   useEffect(() => {
     if (!toastMessage) return;
-    const t = window.setTimeout(() => setToastMessage(null), 2800);
+    const t = window.setTimeout(() => {
+      setToastMessage(null);
+      setToastAction(null);
+    }, toastAction ? 4500 : 2800);
     return () => clearTimeout(t);
-  }, [toastMessage]);
+  }, [toastMessage, toastAction]);
 
   // Audio Playback State
   const [currentTrackId, setCurrentTrackId] = useState<string | null>(null);
@@ -880,8 +936,10 @@ export default function App() {
     const elapsedSinceSend = (Date.now() - prev.sentAt) / 1000;
     const expectedTime = prev.isPlaying ? prev.timeAtSend + elapsedSinceSend : prev.timeAtSend;
     const seekJumped = Boolean(currentTrack) && Math.abs(currentTime - expectedTime) > 3.5;
+    // Periodic sync every 12 seconds while playing to keep (02:31 / 03:00) counter accurate
+    const periodicSync = isPlaying && Boolean(currentTrack) && elapsedSinceSend >= 12;
 
-    if (!trackChanged && !playStateChanged && !seekJumped) return;
+    if (!trackChanged && !playStateChanged && !seekJumped && !periodicSync) return;
 
     lastDiscordSyncRef.current = {
       trackId: nextTrackId,
@@ -1042,7 +1100,57 @@ export default function App() {
     };
   }, [moodFilter, mergeTracks]);
 
-  // Taste-adaptive recommendations based on listening history, liked tracks, and synced playlists
+  // Taste-adaptive recommendations based on listening history, liked tracks, synced playlists, and user feedback
+  const tasteSummary = useMemo(() => {
+    const notInterestedIdSet = new Set<string>();
+    const dislikedVideoIds: string[] = [];
+    const dislikedArtistWeights = new Map<string, { label: string; count: number }>();
+    const dislikedMoodCounts = new Map<string, number>();
+    const likedMoreVideoIds: string[] = [];
+    const likedMoreArtists: Array<{ label: string; updatedAt: number }> = [];
+
+    const entries = Object.values(tasteFeedback).sort((a, b) => b.updatedAt - a.updatedAt);
+    for (const entry of entries) {
+      if (entry.feedback === 'not_interested') {
+        notInterestedIdSet.add(entry.trackId);
+        if (entry.youtubeId) {
+          notInterestedIdSet.add(entry.youtubeId);
+          notInterestedIdSet.add(`yt-${entry.youtubeId}`);
+          dislikedVideoIds.push(entry.youtubeId);
+        }
+        const artistLower = entry.artist?.trim().toLowerCase();
+        if (artistLower && artistLower !== 'youtube music' && artistLower !== 'unknown artist') {
+          const prev = dislikedArtistWeights.get(artistLower);
+          dislikedArtistWeights.set(artistLower, {
+            label: prev?.label || entry.artist.trim(),
+            count: (prev?.count || 0) + 1,
+          });
+        }
+        if (entry.mood) {
+          dislikedMoodCounts.set(entry.mood, (dislikedMoodCounts.get(entry.mood) || 0) + 1);
+        }
+      } else if (entry.feedback === 'more_like_this') {
+        if (entry.youtubeId && !likedMoreVideoIds.includes(entry.youtubeId)) {
+          likedMoreVideoIds.push(entry.youtubeId);
+        }
+        const artistTrim = entry.artist?.trim();
+        if (artistTrim) {
+          likedMoreArtists.push({ label: artistTrim, updatedAt: entry.updatedAt });
+        }
+      }
+    }
+
+    return {
+      notInterestedIdSet,
+      dislikedVideoIds,
+      dislikedArtists: Array.from(dislikedArtistWeights.values()).map((a) => a.label),
+      dislikedArtistLowerSet: new Set(dislikedArtistWeights.keys()),
+      dislikedMoodCounts,
+      likedMoreVideoIds,
+      likedMoreArtists: Array.from(new Set(likedMoreArtists.map((a) => a.label))),
+    };
+  }, [tasteFeedback]);
+
   const tasteProfile = useMemo(() => {
     const ignoredArtists = new Set([
       'youtube music',
@@ -1066,6 +1174,12 @@ export default function App() {
 
     const addTrackSignal = (track: Track | null | undefined, weight: number, allowVideoSeed: boolean) => {
       if (!track || track.source !== 'youtube') return;
+      if (
+        tasteSummary.notInterestedIdSet.has(track.id) ||
+        (track.youtubeId && tasteSummary.notInterestedIdSet.has(track.youtubeId))
+      ) {
+        return;
+      }
       if (allowVideoSeed && track.youtubeId && !seenVids.has(track.youtubeId)) {
         seenVids.add(track.youtubeId);
         seedVideoIds.push(track.youtubeId);
@@ -1073,6 +1187,7 @@ export default function App() {
       const rawArtist = track.artist?.trim();
       if (rawArtist && !ignoredArtists.has(rawArtist.toLowerCase())) {
         const key = rawArtist.toLowerCase();
+        if (tasteSummary.dislikedArtistLowerSet.has(key)) return;
         const prev = artistWeights.get(key);
         artistWeights.set(key, {
           label: prev?.label || rawArtist,
@@ -1080,6 +1195,31 @@ export default function App() {
         });
       }
     };
+
+    if (activeSimilarityFocus) {
+      addTrackSignal(activeSimilarityFocus, 10, true);
+    }
+
+    for (const entry of Object.values(tasteFeedback)) {
+      if (entry.feedback !== 'more_like_this') continue;
+      if (entry.youtubeId && !seenVids.has(entry.youtubeId)) {
+        seenVids.add(entry.youtubeId);
+        seedVideoIds.push(entry.youtubeId);
+      }
+      const rawArtist = entry.artist?.trim();
+      if (
+        rawArtist &&
+        !ignoredArtists.has(rawArtist.toLowerCase()) &&
+        !tasteSummary.dislikedArtistLowerSet.has(rawArtist.toLowerCase())
+      ) {
+        const key = rawArtist.toLowerCase();
+        const prev = artistWeights.get(key);
+        artistWeights.set(key, {
+          label: prev?.label || rawArtist,
+          score: (prev?.score || 0) + 8,
+        });
+      }
+    }
 
     const currentTrackObj = tracks.find((t) => t.id === currentTrackId) ?? null;
     addTrackSignal(currentTrackObj, 5, true);
@@ -1117,20 +1257,38 @@ export default function App() {
 
     const excludeVideoIds = Array.from(
       new Set(
-        [currentTrackObj?.youtubeId, ...recentIds.slice(0, 10).map((id) => tracks.find((t) => t.id === id)?.youtubeId)]
-          .filter((v): v is string => Boolean(v))
+        [
+          currentTrackObj?.youtubeId,
+          ...recentIds.slice(0, 10).map((id) => tracks.find((t) => t.id === id)?.youtubeId),
+          ...tasteSummary.dislikedVideoIds,
+        ].filter((v): v is string => Boolean(v))
       )
     );
 
     const excludePlaylistIds = ytAccountPlaylists.map((p) => p.id);
+    const focusKey = activeSimilarityFocus
+      ? `${activeSimilarityFocus.id}:${activeSimilarityFocus.title}`
+      : '';
 
     return {
-      seedVideoIds: seedVideoIds.slice(0, 3),
+      seedVideoIds: seedVideoIds.slice(0, 4),
       seedArtists,
       seedPlaylistTitles,
       excludeVideoIds,
       excludePlaylistIds,
-      signature: `${seedVideoIds.slice(0, 3).join(',')}|${seedArtists.join(',')}|${seedPlaylistTitles.join(',')}`,
+      dislikedVideoIds: tasteSummary.dislikedVideoIds,
+      dislikedArtists: tasteSummary.dislikedArtists,
+      likedMoreVideoIds: tasteSummary.likedMoreVideoIds,
+      likedMoreArtists: tasteSummary.likedMoreArtists,
+      focusTrack: activeSimilarityFocus
+        ? {
+            youtubeId: activeSimilarityFocus.youtubeId,
+            title: activeSimilarityFocus.title,
+            artist: activeSimilarityFocus.artist,
+            genre: activeSimilarityFocus.genre,
+          }
+        : undefined,
+      signature: `${seedVideoIds.slice(0, 4).join(',')}|${seedArtists.join(',')}|${seedPlaylistTitles.join(',')}|${tasteSummary.dislikedVideoIds.join(',')}|${tasteSummary.dislikedArtists.join(',')}|${focusKey}`,
     };
   }, [
     tracks,
@@ -1141,6 +1299,9 @@ export default function App() {
     activeRemotePlaylist,
     ytAccountPlaylists,
     playlists,
+    tasteFeedback,
+    tasteSummary,
+    activeSimilarityFocus,
   ]);
 
   const lastRecSignatureRef = useRef<string>('');
@@ -1149,7 +1310,8 @@ export default function App() {
     const hasSignals =
       tasteProfile.seedVideoIds.length > 0 ||
       tasteProfile.seedArtists.length > 0 ||
-      tasteProfile.seedPlaylistTitles.length > 0;
+      tasteProfile.seedPlaylistTitles.length > 0 ||
+      Boolean(tasteProfile.focusTrack);
     if (!hasSignals) return;
 
     const fullSig = `${tasteProfile.signature}#${recommendationRefreshNonce}`;
@@ -1168,6 +1330,11 @@ export default function App() {
             seedPlaylistTitles: tasteProfile.seedPlaylistTitles,
             excludeVideoIds: tasteProfile.excludeVideoIds,
             excludePlaylistIds: tasteProfile.excludePlaylistIds,
+            dislikedVideoIds: tasteProfile.dislikedVideoIds,
+            dislikedArtists: tasteProfile.dislikedArtists,
+            likedMoreVideoIds: tasteProfile.likedMoreVideoIds,
+            likedMoreArtists: tasteProfile.likedMoreArtists,
+            focusTrack: tasteProfile.focusTrack,
           }),
         });
         if (!res.ok || cancelled) return;
@@ -1193,13 +1360,13 @@ export default function App() {
       } finally {
         if (!cancelled) setIsRefreshingRecommendations(false);
       }
-    }, recommendationRefreshNonce > 0 ? 100 : 850);
+    }, recommendationRefreshNonce > 0 || activeSimilarityFocus ? 100 : 850);
 
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [tasteProfile, recommendationRefreshNonce, mergeTracks]);
+  }, [tasteProfile, recommendationRefreshNonce, activeSimilarityFocus, mergeTracks]);
 
   // Live YT Music Search (debounced 350ms)
   useEffect(() => {
@@ -1785,6 +1952,130 @@ export default function App() {
     [showToast]
   );
 
+  const openTrackContextMenu = useCallback(
+    (
+      track: Track,
+      x: number,
+      y: number,
+      onRemoveFromPlaylistCb?: (trackId: string) => void
+    ) => {
+      setTrackContextMenu({
+        track,
+        x,
+        y,
+        onRemoveFromPlaylist: onRemoveFromPlaylistCb,
+      });
+    },
+    []
+  );
+
+  const handleClearTasteFeedback = useCallback(
+    (trackId: string) => {
+      setTasteFeedback((prev) => {
+        if (!prev[trackId]) return prev;
+        const next = { ...prev };
+        delete next[trackId];
+        return next;
+      });
+      if (activeSimilarityFocus?.id === trackId) {
+        setActiveSimilarityFocus(null);
+      }
+      setRecommendationRefreshNonce((n) => n + 1);
+      showToast('Preference cleared — updating recommendations');
+      if (user) {
+        void removeTasteFeedbackFromCloud(user.uid, trackId).catch(() => {});
+      }
+    },
+    [activeSimilarityFocus, showToast, user]
+  );
+
+  const handleNotInterested = useCallback(
+    (track: Track) => {
+      const entry: TasteFeedbackEntry = {
+        trackId: track.id,
+        feedback: 'not_interested',
+        title: track.title,
+        artist: track.artist,
+        mood: track.mood,
+        genre: track.genre,
+        youtubeId: track.youtubeId,
+        updatedAt: Date.now(),
+      };
+      setTasteFeedback((prev) => ({ ...prev, [track.id]: entry }));
+      if (activeSimilarityFocus?.id === track.id) {
+        setActiveSimilarityFocus(null);
+      }
+      setYtmHomeQuickPicks((prev) =>
+        prev.filter((t) => t.id !== track.id && (!track.youtubeId || t.youtubeId !== track.youtubeId))
+      );
+      setYtmMoodQuickPicks((prev) =>
+        prev.filter((t) => t.id !== track.id && (!track.youtubeId || t.youtubeId !== track.youtubeId))
+      );
+      setRecommendationRefreshNonce((n) => n + 1);
+      showToast(`Not interested in "${track.title}" — showing fewer similar songs`, {
+        label: 'Undo',
+        onClick: () => {
+          setTasteFeedback((prev) => {
+            const next = { ...prev };
+            delete next[track.id];
+            return next;
+          });
+          setRecommendationRefreshNonce((n) => n + 1);
+          if (user) {
+            void removeTasteFeedbackFromCloud(user.uid, track.id).catch(() => {});
+          }
+          setToastMessage(null);
+          setToastAction(null);
+        },
+      });
+
+      if (user) {
+        void saveTasteFeedbackToCloud(user.uid, entry).catch(() => {});
+      }
+    },
+    [activeSimilarityFocus, showToast, user]
+  );
+
+  const handleShowMoreLikeThis = useCallback(
+    (track: Track) => {
+      const entry: TasteFeedbackEntry = {
+        trackId: track.id,
+        feedback: 'more_like_this',
+        title: track.title,
+        artist: track.artist,
+        mood: track.mood,
+        genre: track.genre,
+        youtubeId: track.youtubeId,
+        updatedAt: Date.now(),
+      };
+      setTasteFeedback((prev) => ({ ...prev, [track.id]: entry }));
+      setActiveSimilarityFocus(track);
+      setMoodFilter('All');
+      setRecommendationRefreshNonce((n) => n + 1);
+
+      const isOnHome = !isNowPlayingOpen && currentNav.view === 'home';
+      showToast(
+        `Showing more songs like "${track.title}"`,
+        isOnHome
+          ? null
+          : {
+              label: 'View Home',
+              onClick: () => {
+                setIsNowPlayingOpen(false);
+                navigateTo('home');
+                setToastMessage(null);
+                setToastAction(null);
+              },
+            }
+      );
+
+      if (user) {
+        void saveTasteFeedbackToCloud(user.uid, entry).catch(() => {});
+      }
+    },
+    [isNowPlayingOpen, currentNav.view, navigateTo, showToast, user]
+  );
+
   const addToPlaylist = useCallback(
     (trackId: string, playlistId: string) => {
       const target = playlists.find((p) => p.id === playlistId);
@@ -1970,15 +2261,69 @@ export default function App() {
     }
   };
 
-  // Filtered collections
+  // Filtered & taste-ranked collections
+  const rankAndFilterTasteTracks = useCallback(
+    (sourceList: Track[]): Track[] => {
+      const visible = sourceList.filter(
+        (t) =>
+          !tasteSummary.notInterestedIdSet.has(t.id) &&
+          !(t.youtubeId && tasteSummary.notInterestedIdSet.has(t.youtubeId))
+      );
+
+      const boostedArtistsLower = new Set(
+        tasteSummary.likedMoreArtists.map((a) => a.trim().toLowerCase()).filter(Boolean)
+      );
+
+      const preferred: Track[] = [];
+      const deprioritized: Track[] = [];
+
+      for (const t of visible) {
+        const artistLower = t.artist.trim().toLowerCase();
+        const isDislikedArtist = Array.from(tasteSummary.dislikedArtistLowerSet).some(
+          (bad) => artistLower === bad || (bad.length >= 3 && artistLower.includes(bad))
+        );
+        const moodPenalty = tasteSummary.dislikedMoodCounts.get(t.mood) || 0;
+        if (isDislikedArtist || moodPenalty >= 2) {
+          deprioritized.push(t);
+        } else {
+          preferred.push(t);
+        }
+      }
+
+      if (boostedArtistsLower.size > 0 || activeSimilarityFocus) {
+        const focusArtistLower = activeSimilarityFocus?.artist.trim().toLowerCase() || '';
+        const focusMood = activeSimilarityFocus?.mood;
+        preferred.sort((a, b) => {
+          const score = (item: Track) => {
+            let s = 0;
+            const art = item.artist.trim().toLowerCase();
+            if (focusArtistLower && (art === focusArtistLower || art.includes(focusArtistLower))) {
+              s += 5;
+            }
+            if (boostedArtistsLower.has(art)) s += 3;
+            if (focusMood && item.mood === focusMood) s += 1.5;
+            return s;
+          };
+          return score(b) - score(a);
+        });
+      }
+
+      return preferred.length >= 6 ? preferred : [...preferred, ...deprioritized];
+    },
+    [tasteSummary, activeSimilarityFocus]
+  );
+
   const homeDisplayTracks = useMemo(() => {
-    if (moodFilter !== 'All') {
-      if (ytmMoodQuickPicks.length > 0) return ytmMoodQuickPicks;
-      return tracks.filter((t) => t.mood === moodFilter);
-    }
-    if (ytmHomeQuickPicks.length > 0) return ytmHomeQuickPicks;
-    return tracks;
-  }, [moodFilter, ytmMoodQuickPicks, ytmHomeQuickPicks, tracks]);
+    const base =
+      moodFilter !== 'All'
+        ? ytmMoodQuickPicks.length > 0
+          ? ytmMoodQuickPicks
+          : tracks.filter((t) => t.mood === moodFilter)
+        : ytmHomeQuickPicks.length > 0
+          ? ytmHomeQuickPicks
+          : tracks;
+    return rankAndFilterTasteTracks(base);
+  }, [moodFilter, ytmMoodQuickPicks, ytmHomeQuickPicks, tracks, rankAndFilterTasteTracks]);
 
   const localOfflineResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -2044,17 +2389,16 @@ export default function App() {
   }, [activePlaylist, activeRemotePlaylist, tracks]);
 
   const relatedTracks = useMemo(() => {
-    if (!currentTrack) return tracks.slice(0, 6);
+    if (!currentTrack) return rankAndFilterTasteTracks(tracks).slice(0, 6);
     const seen = new Set<string>([currentTrack.id]);
-    const out: Track[] = [];
+    const raw: Track[] = [];
     for (const candidate of [...ytmHomeQuickPicks, ...queueTracks, ...tracks]) {
       if (seen.has(candidate.id)) continue;
       seen.add(candidate.id);
-      out.push(candidate);
-      if (out.length >= 8) break;
+      raw.push(candidate);
     }
-    return out;
-  }, [tracks, queueTracks, ytmHomeQuickPicks, currentTrack]);
+    return rankAndFilterTasteTracks(raw).slice(0, 8);
+  }, [tracks, queueTracks, ytmHomeQuickPicks, currentTrack, rankAndFilterTasteTracks]);
 
   // Persistent YouTube Bridge Element (never unmounts when switching views!)
   const youtubeBridge = (
@@ -2144,9 +2488,9 @@ export default function App() {
     >
       {youtubeBridge}
 
-      {/* Windows 11 App Shell */}
+      {/* Unified App Shell (Spotify-style seamless outer frame + rounded panels) */}
       <div
-        className={`flex flex-col overflow-hidden bg-white dark:bg-[#141416] text-zinc-900 dark:text-zinc-100 ${
+        className={`flex flex-col overflow-hidden bg-[#eff0f3] dark:bg-black text-zinc-900 dark:text-zinc-100 transition-colors ${
           isMaximized
             ? 'w-full h-screen'
             : 'w-full max-w-[1440px] h-[calc(100vh-3rem)] rounded-xl border border-black/15 dark:border-white/[0.12] shadow-2xl'
@@ -2160,6 +2504,16 @@ export default function App() {
           canGoForward={historyIdx < history.length - 1}
           onBack={goBack}
           onForward={goForward}
+          onGoHome={() => {
+            setIsNowPlayingOpen(false);
+            navigateTo('home');
+          }}
+          onOpenBrowse={() => {
+            setIsNowPlayingOpen(false);
+            navigateTo('explore');
+          }}
+          isHomeActive={!isNowPlayingOpen && currentNav.view === 'home'}
+          isExploreActive={!isNowPlayingOpen && currentNav.view === 'explore'}
           theme={theme}
           onSetTheme={(nextTheme) => setTheme(nextTheme)}
           accentColor={accentColor}
@@ -2188,7 +2542,7 @@ export default function App() {
         />
 
         {/* Workspace Body */}
-        <div className="flex-1 flex min-h-0 overflow-hidden relative">
+        <div className="flex-1 flex min-h-0 overflow-hidden relative px-2 gap-2">
           <Sidebar
             activeView={currentNav.view}
             activePlaylistId={currentNav.playlistId}
@@ -2238,10 +2592,11 @@ export default function App() {
               }
               onSeek={handleSeek}
               onRetryLyrics={handleRetryLyrics}
+              onOpenTrackContextMenu={(track, x, y) => openTrackContextMenu(track, x, y)}
               onClose={() => setIsNowPlayingOpen(false)}
             />
           ) : (
-            <main className="flex-1 overflow-y-auto px-6 lg:px-10 py-7 space-y-10 bg-white dark:bg-[#141416]">
+            <main className="flex-1 overflow-y-auto px-6 lg:px-10 py-7 space-y-10 rounded-xl border border-black/[0.06] dark:border-white/[0.04] bg-white dark:bg-[#121212]">
               {/* HOME VIEW */}
               {currentNav.view === 'home' && (
                 <>
@@ -2281,7 +2636,23 @@ export default function App() {
                           Speed dial
                         </h1>
                       </div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        {moodFilter === 'All' && activeSimilarityFocus && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveSimilarityFocus(null);
+                              setRecommendationRefreshNonce((n) => n + 1);
+                            }}
+                            title="Reset similarity focus back to full taste profile"
+                            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/25 text-xs font-medium hover:bg-rose-500/15 transition-colors whitespace-nowrap"
+                          >
+                            <span className="max-w-[160px] truncate">
+                              More like &ldquo;{activeSimilarityFocus.title}&rdquo;
+                            </span>
+                            <X size={12} />
+                          </button>
+                        )}
                         {moodFilter === 'All' && (
                           <button
                             type="button"
@@ -2327,6 +2698,11 @@ export default function App() {
                               key={track.id}
                               type="button"
                               onClick={() => playTrack(track, homeDisplayTracks)}
+                              onContextMenu={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                openTrackContextMenu(track, e.clientX, e.clientY);
+                              }}
                               className="group text-left focus-visible:outline-2 focus-visible:outline-rose-500 rounded-lg"
                             >
                               <div className="relative aspect-square w-full rounded-lg overflow-hidden border border-black/10 dark:border-white/[0.08] mb-2.5 bg-zinc-900">
@@ -2389,11 +2765,10 @@ export default function App() {
                           isCurrent={currentTrackId === track.id}
                           isPlaying={isPlaying}
                           isLiked={likedIds.includes(track.id)}
-                          playlists={playlists}
+                          tasteFeedback={tasteFeedback[track.id]?.feedback}
                           onPlayToggle={(t) => playTrack(t, homeDisplayTracks)}
                           onToggleLike={toggleLike}
-                          onAddToQueue={addToQueue}
-                          onAddToPlaylist={addToPlaylist}
+                          onOpenContextMenu={openTrackContextMenu}
                         />
                       ))}
                     </div>
@@ -2406,7 +2781,15 @@ export default function App() {
                         {section.title}
                       </h2>
                       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-5">
-                        {section.contents.slice(0, 4).map((item, idx) => (
+                        {section.contents
+                          .filter(
+                            (item) =>
+                              !item.videoId ||
+                              (!tasteSummary.notInterestedIdSet.has(item.videoId) &&
+                                !tasteSummary.notInterestedIdSet.has(`yt-${item.videoId}`))
+                          )
+                          .slice(0, 4)
+                          .map((item, idx) => (
                           <button
                             key={`${item.id}-${idx}`}
                             type="button"
@@ -2427,6 +2810,19 @@ export default function App() {
                                 mergeTracks([t]);
                                 playTrack(t);
                               }
+                            }}
+                            onContextMenu={(e) => {
+                              if (!item.videoId) return;
+                              e.preventDefault();
+                              e.stopPropagation();
+                              const t = normalizeApiTrack({
+                                youtubeId: item.videoId,
+                                title: item.name,
+                                artist: item.artist,
+                                artwork: item.artwork,
+                              });
+                              mergeTracks([t]);
+                              openTrackContextMenu(t, e.clientX, e.clientY);
                             }}
                             className="group text-left rounded-lg focus-visible:outline-2 focus-visible:outline-rose-500"
                           >
@@ -2653,6 +3049,11 @@ export default function App() {
                               <tr
                                 key={track.id}
                                 onClick={() => playTrack(track, homeDisplayTracks)}
+                                onContextMenu={(e) => {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  openTrackContextMenu(track, e.clientX, e.clientY);
+                                }}
                                 className={`cursor-pointer transition-colors ${
                                   active
                                     ? 'bg-rose-500/[0.08] text-rose-600 dark:text-rose-400'
@@ -3080,11 +3481,10 @@ export default function App() {
                                     isCurrent={currentTrackId === track.id}
                                     isPlaying={isPlaying}
                                     isLiked={likedIds.includes(track.id)}
-                                    playlists={playlists}
+                                    tasteFeedback={tasteFeedback[track.id]?.feedback}
                                     onPlayToggle={(t) => playTrack(t, ytLikedTracks)}
                                     onToggleLike={toggleLike}
-                                    onAddToQueue={addToQueue}
-                                    onAddToPlaylist={addToPlaylist}
+                                    onOpenContextMenu={openTrackContextMenu}
                                   />
                                 ))}
                               </div>
@@ -3112,11 +3512,10 @@ export default function App() {
                             isCurrent={currentTrackId === track.id}
                             isPlaying={isPlaying}
                             isLiked={true}
-                            playlists={playlists}
+                            tasteFeedback={tasteFeedback[track.id]?.feedback}
                             onPlayToggle={(t) => playTrack(t, likedTracks)}
                             onToggleLike={toggleLike}
-                            onAddToQueue={addToQueue}
-                            onAddToPlaylist={addToPlaylist}
+                            onOpenContextMenu={openTrackContextMenu}
                           />
                         ))
                       )}
@@ -3147,11 +3546,10 @@ export default function App() {
                               isCurrent={currentTrackId === track.id}
                               isPlaying={isPlaying}
                               isLiked={likedIds.includes(track.id)}
-                              playlists={playlists}
+                              tasteFeedback={tasteFeedback[track.id]?.feedback}
                               onPlayToggle={(t) => playTrack(t, localTracks)}
                               onToggleLike={toggleLike}
-                              onAddToQueue={addToQueue}
-                              onAddToPlaylist={addToPlaylist}
+                              onOpenContextMenu={openTrackContextMenu}
                             />
                           ))}
                         </div>
@@ -3176,11 +3574,10 @@ export default function App() {
                             isCurrent={currentTrackId === track.id}
                             isPlaying={isPlaying}
                             isLiked={likedIds.includes(track.id)}
-                            playlists={playlists}
+                            tasteFeedback={tasteFeedback[track.id]?.feedback}
                             onPlayToggle={(t) => playTrack(t, recentTracks)}
                             onToggleLike={toggleLike}
-                            onAddToQueue={addToQueue}
-                            onAddToPlaylist={addToPlaylist}
+                            onOpenContextMenu={openTrackContextMenu}
                           />
                         ))
                       )}
@@ -3285,11 +3682,10 @@ export default function App() {
                           isCurrent={currentTrackId === track.id}
                           isPlaying={isPlaying}
                           isLiked={likedIds.includes(track.id)}
-                          playlists={playlists}
+                          tasteFeedback={tasteFeedback[track.id]?.feedback}
                           onPlayToggle={(t) => playTrack(t, activePlaylistTracks)}
                           onToggleLike={toggleLike}
-                          onAddToQueue={addToQueue}
-                          onAddToPlaylist={addToPlaylist}
+                          onOpenContextMenu={openTrackContextMenu}
                           onRemoveFromPlaylist={
                             activePlaylist.isCustom
                               ? (trackId) => removeFromPlaylist(trackId, activePlaylist.id)
@@ -3364,11 +3760,10 @@ export default function App() {
                                 isCurrent={currentTrackId === track.id}
                                 isPlaying={isPlaying}
                                 isLiked={likedIds.includes(track.id)}
-                                playlists={playlists}
+                                tasteFeedback={tasteFeedback[track.id]?.feedback}
                                 onPlayToggle={(t) => playTrack(t, ytmSearchSongs)}
                                 onToggleLike={toggleLike}
-                                onAddToQueue={addToQueue}
-                                onAddToPlaylist={addToPlaylist}
+                                onOpenContextMenu={openTrackContextMenu}
                               />
                             ))}
                           </div>
@@ -3428,11 +3823,10 @@ export default function App() {
                                 isCurrent={currentTrackId === track.id}
                                 isPlaying={isPlaying}
                                 isLiked={likedIds.includes(track.id)}
-                                playlists={playlists}
+                                tasteFeedback={tasteFeedback[track.id]?.feedback}
                                 onPlayToggle={(t) => playTrack(t, localOfflineResults)}
                                 onToggleLike={toggleLike}
-                                onAddToQueue={addToQueue}
-                                onAddToPlaylist={addToPlaylist}
+                                onOpenContextMenu={openTrackContextMenu}
                               />
                             ))}
                           </div>
@@ -3517,11 +3911,38 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-24 right-6 z-50 px-4 py-2.5 rounded-lg border border-black/10 dark:border-white/15 bg-zinc-900 dark:bg-[#26262b] text-white text-xs font-medium shadow-xl"
+          className="fixed bottom-24 right-6 z-50 flex items-center gap-3 px-4 py-2.5 rounded-lg border border-black/10 dark:border-white/15 bg-zinc-900 dark:bg-[#26262b] text-white text-xs font-medium shadow-xl"
         >
-          {toastMessage}
+          <span>{toastMessage}</span>
+          {toastAction && (
+            <button
+              type="button"
+              onClick={toastAction.onClick}
+              className="px-2 py-0.5 rounded bg-white/15 hover:bg-white/25 text-white font-semibold transition-colors shrink-0"
+            >
+              {toastAction.label}
+            </button>
+          )}
         </div>
       )}
+
+      {/* Right-Click / More Track Context Menu */}
+      <TrackContextMenu
+        menu={trackContextMenu}
+        isCurrent={Boolean(trackContextMenu && currentTrackId === trackContextMenu.track.id)}
+        isPlaying={isPlaying}
+        isLiked={Boolean(trackContextMenu && likedIds.includes(trackContextMenu.track.id))}
+        feedback={trackContextMenu ? tasteFeedback[trackContextMenu.track.id]?.feedback : undefined}
+        playlists={playlists}
+        onClose={() => setTrackContextMenu(null)}
+        onPlayToggle={(track) => playTrack(track)}
+        onToggleLike={toggleLike}
+        onAddToQueue={addToQueue}
+        onAddToPlaylist={addToPlaylist}
+        onShowMoreLikeThis={handleShowMoreLikeThis}
+        onNotInterested={handleNotInterested}
+        onClearFeedback={handleClearTasteFeedback}
+      />
 
       {/* Modals */}
       <NewPlaylistModal
