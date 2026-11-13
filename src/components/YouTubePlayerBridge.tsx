@@ -47,6 +47,7 @@ interface YouTubePlayerBridgeProps {
   muted: boolean;
   crossfadeSeconds: number;
   seekTarget: { time: number; nonce: number } | null;
+  initialResumeTime?: number;
   visible: boolean;
   onTimeUpdate: (time: number, duration: number) => void;
   onStateSync: (playing: boolean) => void;
@@ -87,6 +88,7 @@ export function YouTubePlayerBridge({
   muted,
   crossfadeSeconds,
   seekTarget,
+  initialResumeTime = 0,
   visible,
   onTimeUpdate,
   onStateSync,
@@ -99,6 +101,7 @@ export function YouTubePlayerBridge({
   const slotVideoIdRef = useRef<[string | null, string | null]>([null, null]);
   const slotShouldPlayRef = useRef<[boolean, boolean]>([false, false]);
   const slotCreationInFlightRef = useRef<[boolean, boolean]>([false, false]);
+  const initialResumeRef = useRef<number>(initialResumeTime > 1 ? Math.floor(initialResumeTime) : 0);
 
   const activeSlotRef = useRef<SlotIndex>(0);
   const [activeSlot, setActiveSlot] = useState<SlotIndex>(0);
@@ -158,16 +161,27 @@ export function YouTubePlayerBridge({
       const targetVid = slotVideoIdRef.current[slot] ?? initialVideoId;
       slotVideoIdRef.current[slot] = targetVid;
 
+      const startAt = initialResumeRef.current;
+      initialResumeRef.current = 0;
+
+      const shouldPlayOnCreate =
+        slotShouldPlayRef.current[slot] ||
+        (slot === activeSlotRef.current &&
+          desiredStateRef.current.isPlaying &&
+          desiredStateRef.current.videoId === targetVid);
+      slotShouldPlayRef.current[slot] = shouldPlayOnCreate;
+
       playersRef.current[slot] = new YT.Player(mountEl, {
         width: '100%',
         height: '100%',
         videoId: targetVid,
         playerVars: {
-          autoplay: slotShouldPlayRef.current[slot] ? 1 : 0,
+          autoplay: shouldPlayOnCreate ? 1 : 0,
           controls: 1,
           rel: 0,
           modestbranding: 1,
           playsinline: 1,
+          ...(startAt > 0 ? { start: startAt } : {}),
         },
         events: {
           onReady: (e) => {
@@ -175,7 +189,11 @@ export function YouTubePlayerBridge({
             applyEffectiveVolume(slot);
 
             const expectedVid = slotVideoIdRef.current[slot];
-            const shouldPlay = slotShouldPlayRef.current[slot];
+            const shouldPlay =
+              slot === activeSlotRef.current && expectedVid === desiredStateRef.current.videoId
+                ? desiredStateRef.current.isPlaying
+                : slotShouldPlayRef.current[slot];
+            slotShouldPlayRef.current[slot] = shouldPlay;
 
             if (!expectedVid) {
               try {
@@ -406,6 +424,7 @@ export function YouTubePlayerBridge({
 
     const p = playersRef.current[curSlot];
     if (p && readyRef.current[curSlot]) {
+      initialResumeRef.current = 0;
       skipPlayPauseEffectRef.current = true;
       applyEffectiveVolume(curSlot);
       if (shouldPlay) {
@@ -418,6 +437,7 @@ export function YouTubePlayerBridge({
       }
     } else {
       if (shouldPlay) {
+        initialResumeRef.current = 0;
         awaitingPlayForVideoRef.current = videoId;
         transitionGuardUntilRef.current = Date.now() + 2500;
       }
@@ -432,10 +452,11 @@ export function YouTubePlayerBridge({
       return;
     }
     const slot = activeSlotRef.current;
+    if (videoId && slotVideoIdRef.current[slot] === videoId) {
+      slotShouldPlayRef.current[slot] = isPlaying;
+    }
     const p = playersRef.current[slot];
     if (!p || !readyRef.current[slot] || !videoId || slotVideoIdRef.current[slot] !== videoId) return;
-
-    slotShouldPlayRef.current[slot] = isPlaying;
     try {
       if (isPlaying) {
         awaitingPlayForVideoRef.current = videoId;

@@ -1,4 +1,5 @@
 import { DragEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   Disc3,
@@ -18,6 +19,10 @@ import {
 } from 'lucide-react';
 import { audioEngine } from './audio/audioEngine';
 import { AlbumArtwork } from './components/AlbumArtwork';
+import {
+  CorruptionTransitionOverlay,
+  type CorruptionTransitionRequest,
+} from './components/CorruptionTransitionOverlay';
 import { NewPlaylistModal, ShortcutsModal, WindowsInstallModal } from './components/Dialogs';
 import { DiscordRpcModal, type DiscordRpcStatusInfo } from './components/DiscordRpcModal';
 import { MiniPlayer } from './components/MiniPlayer';
@@ -139,7 +144,150 @@ const STORAGE_KEYS = {
   crossfade: 'ytm_win11_crossfade',
   tracksCache: 'ytm_win11_tracks_cache',
   tasteFeedback: 'ytm_win11_taste_feedback',
+  homeCache: 'ytm_win11_home_cache',
+  playbackState: 'ytm_win11_playback_state',
+  lastUid: 'ytm_win11_last_uid',
 };
+
+interface CachedHomeState {
+  quickPicks: Track[];
+  recommendedPlaylists: YtmSearchPlaylist[];
+  basisLabel: string | null;
+  sections: YtmHomeSection[];
+  signature: string;
+}
+
+interface CachedPlaybackState {
+  currentTrack: Track | null;
+  currentTrackId: string | null;
+  currentTime: number;
+  trackDuration: number;
+  queueIds: string[];
+  contextQueueIds: string[];
+  contextLabel: string | null;
+  autoplayIds: string[];
+  autoplayTracks?: Track[];
+  queueTracks?: Track[];
+  contextTracks?: Track[];
+  activeSimilarityFocus: Track | null;
+}
+
+interface StartupCacheBundle {
+  lastUid: string | null;
+  ytChannel: YouTubeChannelProfile | null;
+  ytPlaylists: YouTubeSyncedPlaylist[];
+  ytLiked: Track[];
+  home: CachedHomeState | null;
+  playback: CachedPlaybackState | null;
+}
+
+function loadStartupCaches(): StartupCacheBundle {
+  let lastUid: string | null = null;
+  let ytChannel: YouTubeChannelProfile | null = null;
+  let ytPlaylists: YouTubeSyncedPlaylist[] = [];
+  let ytLiked: Track[] = [];
+  let home: CachedHomeState | null = null;
+  let playback: CachedPlaybackState | null = null;
+
+  try {
+    lastUid = localStorage.getItem(STORAGE_KEYS.lastUid);
+    const ytKey = lastUid ? `ytm_win11_yt_cache_${lastUid}` : 'ytm_win11_yt_public_cache';
+    const ytRaw =
+      localStorage.getItem(ytKey) ||
+      (lastUid ? localStorage.getItem('ytm_win11_yt_public_cache') : null);
+    if (ytRaw) {
+      const parsed = JSON.parse(ytRaw) as {
+        channel?: YouTubeChannelProfile | null;
+        playlists?: YouTubeSyncedPlaylist[];
+        liked?: Track[];
+      };
+      if (parsed.channel) ytChannel = parsed.channel;
+      if (Array.isArray(parsed.playlists)) ytPlaylists = parsed.playlists;
+      if (Array.isArray(parsed.liked)) ytLiked = parsed.liked;
+    }
+  } catch {
+    // ignore cache parse errors
+  }
+
+  try {
+    const homeRaw = localStorage.getItem(STORAGE_KEYS.homeCache);
+    if (homeRaw) {
+      const parsed = JSON.parse(homeRaw) as Partial<CachedHomeState>;
+      if (parsed && Array.isArray(parsed.quickPicks)) {
+        home = {
+          quickPicks: parsed.quickPicks,
+          recommendedPlaylists: Array.isArray(parsed.recommendedPlaylists)
+            ? parsed.recommendedPlaylists
+            : [],
+          basisLabel: typeof parsed.basisLabel === 'string' ? parsed.basisLabel : null,
+          sections: Array.isArray(parsed.sections) ? parsed.sections : [],
+          signature: typeof parsed.signature === 'string' ? parsed.signature : '',
+        };
+      }
+    }
+  } catch {
+    // ignore home cache parse errors
+  }
+
+  try {
+    const pbRaw = localStorage.getItem(STORAGE_KEYS.playbackState);
+    if (pbRaw) {
+      const parsed = JSON.parse(pbRaw) as Partial<CachedPlaybackState>;
+      if (parsed && typeof parsed === 'object') {
+        const safeCurrent =
+          parsed.currentTrack && parsed.currentTrack.source !== 'local' ? parsed.currentTrack : null;
+        const safeCurrentId =
+          safeCurrent?.id ??
+          (typeof parsed.currentTrackId === 'string' && !parsed.currentTrackId.startsWith('local-')
+            ? parsed.currentTrackId
+            : null);
+        playback = {
+          currentTrack: safeCurrent,
+          currentTrackId: safeCurrentId,
+          currentTime:
+            typeof parsed.currentTime === 'number' && Number.isFinite(parsed.currentTime)
+              ? Math.max(0, parsed.currentTime)
+              : 0,
+          trackDuration:
+            typeof parsed.trackDuration === 'number' && parsed.trackDuration > 0
+              ? parsed.trackDuration
+              : safeCurrent?.duration ?? 210,
+          queueIds: Array.isArray(parsed.queueIds)
+            ? parsed.queueIds.filter((id): id is string => typeof id === 'string' && !id.startsWith('local-'))
+            : [],
+          contextQueueIds: Array.isArray(parsed.contextQueueIds)
+            ? parsed.contextQueueIds.filter(
+                (id): id is string => typeof id === 'string' && !id.startsWith('local-')
+              )
+            : [],
+          contextLabel: typeof parsed.contextLabel === 'string' ? parsed.contextLabel : null,
+          autoplayIds: Array.isArray(parsed.autoplayIds)
+            ? parsed.autoplayIds.filter(
+                (id): id is string => typeof id === 'string' && !id.startsWith('local-')
+              )
+            : [],
+          autoplayTracks: Array.isArray(parsed.autoplayTracks)
+            ? parsed.autoplayTracks.filter((t) => t && t.source !== 'local')
+            : [],
+          queueTracks: Array.isArray(parsed.queueTracks)
+            ? parsed.queueTracks.filter((t) => t && t.source !== 'local')
+            : [],
+          contextTracks: Array.isArray(parsed.contextTracks)
+            ? parsed.contextTracks.filter((t) => t && t.source !== 'local')
+            : [],
+          activeSimilarityFocus:
+            parsed.activeSimilarityFocus && parsed.activeSimilarityFocus.source !== 'local'
+              ? parsed.activeSimilarityFocus
+              : null,
+        };
+      }
+    }
+  } catch {
+    // ignore playback cache parse errors
+  }
+
+  return { lastUid, ytChannel, ytPlaylists, ytLiked, home, playback };
+}
 
 function normalizeApiTrack(raw: any): Track {
   return {
@@ -161,6 +309,11 @@ function normalizeApiTrack(raw: any): Track {
 }
 
 export default function App() {
+  const startupCacheRef = useRef<StartupCacheBundle | null>(null);
+  if (!startupCacheRef.current) {
+    startupCacheRef.current = loadStartupCaches();
+  }
+  const startupCache = startupCacheRef.current;
   const isOnline = useOnlineStatus();
   const { isInstallable, isInstalled, install } = usePWAInstall();
 
@@ -180,22 +333,158 @@ export default function App() {
     return saved ? normalizeHexColor(saved) : DEFAULT_ACCENT_COLOR;
   });
 
-  useEffect(() => {
-    const root = document.documentElement;
-    if (theme === 'dark') {
-      root.classList.add('dark');
-    } else {
-      root.classList.remove('dark');
-    }
-    localStorage.setItem(STORAGE_KEYS.theme, theme);
+  const appliedThemeRef = useRef<'dark' | 'light' | null>(null);
+  const themeSwitchEpochRef = useRef(0);
+  const lastThemeSwitchAtRef = useRef(0);
+  const themeCooldownTimerRef = useRef<number | null>(null);
+  const corruptionSafetyTimerRef = useRef<number | null>(null);
+  const [isThemeLocked, setIsThemeLocked] = useState(false);
+  const [corruptionTransition, setCorruptionTransition] =
+    useState<CorruptionTransitionRequest | null>(null);
 
-    const bgHex = theme === 'dark' ? '#000000' : '#eff0f3';
-    const metaTheme = document.querySelector('meta[name="theme-color"]');
-    if (metaTheme) {
-      metaTheme.setAttribute('content', bgHex);
+  const applyThemeDocument = useCallback((nextTheme: 'dark' | 'light', syncDesktop = true) => {
+    const root = document.documentElement;
+    if (appliedThemeRef.current !== nextTheme) {
+      appliedThemeRef.current = nextTheme;
+      if (nextTheme === 'dark') {
+        root.classList.add('dark');
+      } else {
+        root.classList.remove('dark');
+      }
+      localStorage.setItem(STORAGE_KEYS.theme, nextTheme);
+
+      const bgHex = nextTheme === 'dark' ? '#000000' : '#eff0f3';
+      const metaTheme = document.querySelector('meta[name="theme-color"]');
+      if (metaTheme) {
+        metaTheme.setAttribute('content', bgHex);
+      }
     }
-    window.ytmDesktop?.setTheme(theme);
-  }, [theme]);
+    if (syncDesktop) {
+      window.ytmDesktop?.setTheme(nextTheme);
+    }
+  }, []);
+
+  useEffect(() => {
+    const isSwitching = document.documentElement.classList.contains('theme-switching');
+    applyThemeDocument(theme, !isSwitching);
+  }, [theme, applyThemeDocument]);
+
+  useEffect(() => {
+    document.documentElement.classList.add('corruption-mist-active');
+    return () => {
+      document.documentElement.classList.remove('corruption-mist-active');
+    };
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('corruption-active', Boolean(corruptionTransition));
+    return () => {
+      document.documentElement.classList.remove('corruption-active');
+    };
+  }, [corruptionTransition]);
+
+  useEffect(() => {
+    return () => {
+      if (themeCooldownTimerRef.current !== null) {
+        window.clearTimeout(themeCooldownTimerRef.current);
+      }
+      if (corruptionSafetyTimerRef.current !== null) {
+        window.clearTimeout(corruptionSafetyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const performAtomicThemeSwap = useCallback(
+    (nextTheme: 'dark' | 'light', epoch: number) => {
+      const root = document.documentElement;
+      root.classList.add('theme-switching');
+      applyThemeDocument(nextTheme, true);
+      flushSync(() => {
+        setTheme(nextTheme);
+      });
+      void root.offsetHeight;
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(() => {
+          if (themeSwitchEpochRef.current === epoch) {
+            root.classList.remove('theme-switching');
+          }
+        });
+      });
+    },
+    [applyThemeDocument]
+  );
+
+  const handleCorruptionComplete = useCallback((requestId: number) => {
+    if (themeSwitchEpochRef.current !== requestId) return;
+    if (corruptionSafetyTimerRef.current !== null) {
+      window.clearTimeout(corruptionSafetyTimerRef.current);
+      corruptionSafetyTimerRef.current = null;
+    }
+    document.documentElement.classList.remove('corruption-active');
+    setCorruptionTransition((prev) => (prev && prev.id === requestId ? null : prev));
+  }, []);
+
+  const handleSetTheme = useCallback(
+    (nextTheme: 'dark' | 'light', triggerEl?: HTMLElement | null) => {
+      if (nextTheme === theme) return;
+      const now = Date.now();
+      if (isThemeLocked || now - lastThemeSwitchAtRef.current < 1000) return;
+
+      lastThemeSwitchAtRef.current = now;
+      setIsThemeLocked(true);
+      if (themeCooldownTimerRef.current !== null) {
+        window.clearTimeout(themeCooldownTimerRef.current);
+      }
+      themeCooldownTimerRef.current = window.setTimeout(() => {
+        setIsThemeLocked(false);
+        themeCooldownTimerRef.current = null;
+      }, 1000);
+
+      const epoch = ++themeSwitchEpochRef.current;
+      const prefersReducedMotion =
+        typeof window !== 'undefined' &&
+        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      const hasShellFrame = Boolean(document.getElementById('app-shell-frame'));
+
+      if (prefersReducedMotion || !hasShellFrame) {
+        if (corruptionSafetyTimerRef.current !== null) {
+          window.clearTimeout(corruptionSafetyTimerRef.current);
+          corruptionSafetyTimerRef.current = null;
+        }
+        document.documentElement.classList.remove('corruption-active');
+        setCorruptionTransition(null);
+        performAtomicThemeSwap(nextTheme, epoch);
+        return;
+      }
+
+      const rect = triggerEl?.getBoundingClientRect();
+      const originX = rect ? rect.left + rect.width / 2 : window.innerWidth - 160;
+      const originY = rect ? rect.top + rect.height / 2 : 96;
+
+      if (corruptionSafetyTimerRef.current !== null) {
+        window.clearTimeout(corruptionSafetyTimerRef.current);
+      }
+      corruptionSafetyTimerRef.current = window.setTimeout(() => {
+        if (themeSwitchEpochRef.current === epoch) {
+          document.documentElement.classList.remove('theme-switching');
+          document.documentElement.classList.remove('corruption-active');
+          setCorruptionTransition(null);
+          corruptionSafetyTimerRef.current = null;
+        }
+      }, 1100);
+
+      document.documentElement.classList.add('corruption-active');
+      performAtomicThemeSwap(nextTheme, epoch);
+      setCorruptionTransition({
+        id: epoch,
+        targetTheme: nextTheme,
+        originX,
+        originY,
+        accentColor,
+      });
+    },
+    [theme, isThemeLocked, accentColor, performAtomicThemeSwap]
+  );
 
   useEffect(() => {
     const normalized = normalizeHexColor(accentColor);
@@ -203,25 +492,39 @@ export default function App() {
     localStorage.setItem(STORAGE_KEYS.accentColor, normalized);
   }, [accentColor]);
 
-  // Tracks registry (merges initial offline synth tracks + fetched YT Music tracks + local files)
+  // Tracks registry (merges initial offline synth tracks + cached YT Music tracks + restored playback tracks)
   const [tracks, setTracks] = useState<Track[]>(() => {
+    const map = new Map<string, Track>();
+    for (const t of INITIAL_TRACKS) map.set(t.id, t);
     try {
       const saved = localStorage.getItem(STORAGE_KEYS.tracksCache);
       if (saved) {
         const parsed = JSON.parse(saved) as Track[];
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          const map = new Map<string, Track>();
-          for (const t of INITIAL_TRACKS) map.set(t.id, t);
+        if (Array.isArray(parsed)) {
           for (const t of parsed) {
-            if (t.source === 'youtube') map.set(t.id, t);
+            if (t && t.source === 'youtube') map.set(t.id, t);
           }
-          return Array.from(map.values());
         }
       }
     } catch {
       // ignore
     }
-    return INITIAL_TRACKS;
+    const extraInitial: Array<Track | null | undefined> = [
+      ...(startupCache.home?.quickPicks ?? []),
+      ...startupCache.ytLiked,
+      startupCache.playback?.currentTrack,
+      startupCache.playback?.activeSimilarityFocus,
+      ...(startupCache.playback?.autoplayTracks ?? []),
+      ...(startupCache.playback?.queueTracks ?? []),
+      ...(startupCache.playback?.contextTracks ?? []),
+    ];
+    for (const t of extraInitial) {
+      if (t && t.source !== 'local') {
+        const existing = map.get(t.id);
+        map.set(t.id, existing && existing.lyrics.length > 0 ? { ...t, lyrics: existing.lyrics } : t);
+      }
+    }
+    return Array.from(map.values());
   });
 
   const mergeTracks = useCallback((incoming: Track[]) => {
@@ -235,7 +538,7 @@ export default function App() {
       }
       const next = Array.from(map.values());
       try {
-        const ytOnly = next.filter((t) => t.source === 'youtube').slice(0, 80);
+        const ytOnly = next.filter((t) => t.source === 'youtube').slice(-120);
         localStorage.setItem(STORAGE_KEYS.tracksCache, JSON.stringify(ytOnly));
       } catch {
         // ignore quota
@@ -312,17 +615,29 @@ export default function App() {
     }
   }, [tasteFeedback]);
 
-  // Live YT Music Home, Personalized Recommendations & Search State
-  const [ytmHomeSections, setYtmHomeSections] = useState<YtmHomeSection[]>([]);
-  const [ytmHomeQuickPicks, setYtmHomeQuickPicks] = useState<Track[]>([]);
+  // Live YT Music Home, Personalized Recommendations & Search State (hydrated synchronously from homeCache)
+  const [ytmHomeSections, setYtmHomeSections] = useState<YtmHomeSection[]>(
+    () => startupCache.home?.sections ?? []
+  );
+  const [ytmHomeQuickPicks, setYtmHomeQuickPicks] = useState<Track[]>(
+    () => startupCache.home?.quickPicks ?? []
+  );
   const [ytmMoodQuickPicks, setYtmMoodQuickPicks] = useState<Track[]>([]);
-  const [ytmRecommendedPlaylists, setYtmRecommendedPlaylists] = useState<YtmSearchPlaylist[]>([]);
-  const [recommendationBasis, setRecommendationBasis] = useState<string | null>(null);
-  const [activeSimilarityFocus, setActiveSimilarityFocus] = useState<Track | null>(null);
+  const [ytmRecommendedPlaylists, setYtmRecommendedPlaylists] = useState<YtmSearchPlaylist[]>(
+    () => startupCache.home?.recommendedPlaylists ?? []
+  );
+  const [recommendationBasis, setRecommendationBasis] = useState<string | null>(
+    () => startupCache.home?.basisLabel ?? null
+  );
+  const [activeSimilarityFocus, setActiveSimilarityFocus] = useState<Track | null>(
+    () => startupCache.playback?.activeSimilarityFocus ?? null
+  );
   const [trackContextMenu, setTrackContextMenu] = useState<TrackContextMenuState | null>(null);
   const [isRefreshingRecommendations, setIsRefreshingRecommendations] = useState(false);
   const [recommendationRefreshNonce, setRecommendationRefreshNonce] = useState(0);
-  const [isLoadingHome, setIsLoadingHome] = useState(true);
+  const [isLoadingHome, setIsLoadingHome] = useState(
+    () => !(startupCache.home && startupCache.home.quickPicks.length > 0)
+  );
 
   const [ytmSearchSongs, setYtmSearchSongs] = useState<Track[]>([]);
   const [ytmSearchPlaylists, setYtmSearchPlaylists] = useState<YtmSearchPlaylist[]>([]);
@@ -337,10 +652,14 @@ export default function App() {
   } | null>(null);
   const [isLoadingPlaylist, setIsLoadingPlaylist] = useState(false);
 
-  // YouTube Account Sync State (in-memory OAuth access token only)
-  const [ytChannel, setYtChannel] = useState<YouTubeChannelProfile | null>(null);
-  const [ytAccountPlaylists, setYtAccountPlaylists] = useState<YouTubeSyncedPlaylist[]>([]);
-  const [ytLikedTracks, setYtLikedTracks] = useState<Track[]>([]);
+  // YouTube Account Sync State (hydrated synchronously from last cached profile; OAuth token remains in-memory)
+  const [ytChannel, setYtChannel] = useState<YouTubeChannelProfile | null>(
+    () => startupCache.ytChannel
+  );
+  const [ytAccountPlaylists, setYtAccountPlaylists] = useState<YouTubeSyncedPlaylist[]>(
+    () => startupCache.ytPlaylists
+  );
+  const [ytLikedTracks, setYtLikedTracks] = useState<Track[]>(() => startupCache.ytLiked);
   const [isSyncingYouTube, setIsSyncingYouTube] = useState(false);
   const [hasYouTubeToken, setHasYouTubeToken] = useState(false);
   const [ytDataApiConnected, setYtDataApiConnected] = useState(false);
@@ -397,12 +716,23 @@ export default function App() {
     const unsub = onAuthStateChanged(auth, (firebaseUser) => {
       setUser(firebaseUser);
       setAuthReady(true);
+      if (firebaseUser) {
+        try {
+          localStorage.setItem(STORAGE_KEYS.lastUid, firebaseUser.uid);
+        } catch {
+          // ignore
+        }
+        void syncUserProfile(firebaseUser, theme).catch(() => {});
+      }
+      const hydratedForSameUser =
+        (firebaseUser && startupCache.lastUid === firebaseUser.uid) ||
+        (!firebaseUser && !startupCache.lastUid);
+      if (hydratedForSameUser && (ytChannel || ytAccountPlaylists.length > 0 || ytLikedTracks.length > 0)) {
+        return;
+      }
       const cacheKey = firebaseUser
         ? `ytm_win11_yt_cache_${firebaseUser.uid}`
         : 'ytm_win11_yt_public_cache';
-      if (firebaseUser) {
-        void syncUserProfile(firebaseUser, theme).catch(() => {});
-      }
       try {
         const cached =
           localStorage.getItem(cacheKey) ||
@@ -432,7 +762,9 @@ export default function App() {
     const unsub = subscribeUserCloudLibrary(user.uid, {
       onLikedChange: (cloudTracks, ids) => {
         mergeTracks(cloudTracks);
-        setLikedIds(ids);
+        setLikedIds((prev) =>
+          prev.length === ids.length && prev.every((v, i) => v === ids[i]) ? prev : ids
+        );
       },
       onPlaylistsChange: (cloudPlaylists) => {
         const cleaned = cloudPlaylists.filter((cp) => !LEGACY_DEFAULT_PLAYLIST_IDS.has(cp.id));
@@ -444,19 +776,25 @@ export default function App() {
       },
       onRecentChange: (cloudTracks, ids) => {
         mergeTracks(cloudTracks);
-        if (ids.length > 0) setRecentIds(ids);
+        if (ids.length > 0) {
+          setRecentIds((prev) =>
+            prev.length === ids.length && prev.every((v, i) => v === ids[i]) ? prev : ids
+          );
+        }
       },
       onTasteFeedbackChange: (entries) => {
         if (entries.length === 0) return;
         setTasteFeedback((prev) => {
+          let changed = false;
           const next = { ...prev };
           for (const entry of entries) {
             const existing = next[entry.trackId];
-            if (!existing || entry.updatedAt >= existing.updatedAt) {
+            if (!existing || entry.updatedAt > existing.updatedAt) {
               next[entry.trackId] = entry;
+              changed = true;
             }
           }
-          return next;
+          return changed ? next : prev;
         });
       },
     });
@@ -788,6 +1126,8 @@ export default function App() {
         localStorage.removeItem(`ytm_win11_yt_cache_${uid}`);
       }
       localStorage.removeItem('ytm_win11_yt_public_cache');
+      localStorage.removeItem(STORAGE_KEYS.lastUid);
+      localStorage.removeItem(STORAGE_KEYS.homeCache);
       setHasYouTubeToken(false);
       setYtDataApiConnected(false);
       setYtChannel(null);
@@ -810,15 +1150,30 @@ export default function App() {
     return () => clearTimeout(t);
   }, [toastMessage, toastAction]);
 
-  // Audio Playback State
-  const [currentTrackId, setCurrentTrackId] = useState<string | null>(null);
-  const [queueIds, setQueueIds] = useState<string[]>([]);
-  const [contextQueueIds, setContextQueueIds] = useState<string[]>([]);
-  const [contextLabel, setContextLabel] = useState<string | null>(null);
-  const [autoplayIds, setAutoplayIds] = useState<string[]>([]);
+  // Audio Playback State (restored synchronously across app restarts)
+  const initialResumeTimeRef = useRef<number>(startupCache.playback?.currentTime ?? 0);
+  const [currentTrackId, setCurrentTrackId] = useState<string | null>(
+    () => startupCache.playback?.currentTrackId ?? null
+  );
+  const [queueIds, setQueueIds] = useState<string[]>(
+    () => startupCache.playback?.queueIds ?? []
+  );
+  const [contextQueueIds, setContextQueueIds] = useState<string[]>(
+    () => startupCache.playback?.contextQueueIds ?? []
+  );
+  const [contextLabel, setContextLabel] = useState<string | null>(
+    () => startupCache.playback?.contextLabel ?? null
+  );
+  const [autoplayIds, setAutoplayIds] = useState<string[]>(
+    () => startupCache.playback?.autoplayIds ?? []
+  );
   const [isPlaying, setIsPlaying] = useState(false);
-  const [currentTime, setCurrentTime] = useState(0);
-  const [trackDuration, setTrackDuration] = useState(210);
+  const [currentTime, setCurrentTime] = useState<number>(
+    () => startupCache.playback?.currentTime ?? 0
+  );
+  const [trackDuration, setTrackDuration] = useState<number>(
+    () => startupCache.playback?.trackDuration ?? 210
+  );
   const [seekTarget, setSeekTarget] = useState<{ time: number; nonce: number } | null>(null);
   const [shuffle, setShuffle] = useState(false);
   const [repeatMode, setRepeatMode] = useState<RepeatMode>('off');
@@ -863,6 +1218,93 @@ export default function App() {
     () => tracks.find((t) => t.id === currentTrackId) ?? null,
     [tracks, currentTrackId]
   );
+
+  // Persist playback snapshot so closing & reopening restores exact track, timestamp, queue & autoplay
+  const playbackSnapshotRef = useRef<CachedPlaybackState | null>(null);
+  const lastPlaybackTimeSaveRef = useRef<number>(0);
+
+  const writePlaybackSnapshot = useCallback((snapshot: CachedPlaybackState | null) => {
+    if (!snapshot) return;
+    try {
+      localStorage.setItem(STORAGE_KEYS.playbackState, JSON.stringify(snapshot));
+    } catch {
+      // ignore quota
+    }
+  }, []);
+
+  useEffect(() => {
+    const trackMap = new Map(tracks.map((t) => [t.id, t]));
+    const resolveNonLocal = (ids: string[], limit: number) =>
+      ids
+        .map((id) => trackMap.get(id))
+        .filter((t): t is Track => Boolean(t && t.source !== 'local'))
+        .slice(0, limit);
+
+    const safeCurrent = currentTrack && currentTrack.source !== 'local' ? currentTrack : null;
+    const snapshot: CachedPlaybackState = {
+      currentTrack: safeCurrent,
+      currentTrackId: safeCurrent?.id ?? null,
+      currentTime: safeCurrent ? currentTime : 0,
+      trackDuration: safeCurrent ? trackDuration : 210,
+      queueIds: queueIds.filter((id) => !id.startsWith('local-')),
+      contextQueueIds: contextQueueIds.filter((id) => !id.startsWith('local-')),
+      contextLabel,
+      autoplayIds: autoplayIds.filter((id) => !id.startsWith('local-')),
+      autoplayTracks: resolveNonLocal(autoplayIds, 25),
+      queueTracks: resolveNonLocal(queueIds, 25),
+      contextTracks: resolveNonLocal(contextQueueIds, 40),
+      activeSimilarityFocus:
+        activeSimilarityFocus && activeSimilarityFocus.source !== 'local'
+          ? activeSimilarityFocus
+          : null,
+    };
+    playbackSnapshotRef.current = snapshot;
+    writePlaybackSnapshot(snapshot);
+  }, [
+    tracks,
+    currentTrack,
+    trackDuration,
+    queueIds,
+    contextQueueIds,
+    contextLabel,
+    autoplayIds,
+    activeSimilarityFocus,
+    isPlaying,
+    writePlaybackSnapshot,
+  ]);
+
+  useEffect(() => {
+    if (!playbackSnapshotRef.current) return;
+    playbackSnapshotRef.current = {
+      ...playbackSnapshotRef.current,
+      currentTime,
+      trackDuration,
+    };
+    const now = Date.now();
+    if (now - lastPlaybackTimeSaveRef.current >= 2000) {
+      lastPlaybackTimeSaveRef.current = now;
+      writePlaybackSnapshot(playbackSnapshotRef.current);
+    }
+  }, [currentTime, trackDuration, writePlaybackSnapshot]);
+
+  useEffect(() => {
+    const flushPlayback = () => {
+      if (playbackSnapshotRef.current) {
+        writePlaybackSnapshot(playbackSnapshotRef.current);
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flushPlayback();
+    };
+    window.addEventListener('beforeunload', flushPlayback);
+    window.addEventListener('pagehide', flushPlayback);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('beforeunload', flushPlayback);
+      window.removeEventListener('pagehide', flushPlayback);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [writePlaybackSnapshot]);
 
   // Discord Rich Presence ("Awan's Yt Music") sync & config
   const lastDiscordSyncRef = useRef<{
@@ -1056,10 +1498,12 @@ export default function App() {
 
   const autoplayTracksRef = useRef<Track[]>([]);
 
-  // Fetch Live YT Music Home Feed on mount
+  // Fetch Live YT Music Home Feed on mount (only fills empty state so restored track & personalized home never blink)
   useEffect(() => {
     let cancelled = false;
-    setIsLoadingHome(true);
+    if (ytmHomeQuickPicks.length === 0) {
+      setIsLoadingHome(true);
+    }
     fetch('/api/ytm/home')
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error('Home fetch failed'))))
       .then((data) => {
@@ -1069,7 +1513,7 @@ export default function App() {
           mergeTracks(quick);
           setYtmHomeQuickPicks((prev) => (prev.length > 0 ? prev : quick));
           setCurrentTrackId((prev) => prev ?? quick[0].id);
-          setTrackDuration((prev) => prev || quick[0].duration);
+          setTrackDuration((prev) => (prev && prev > 0 ? prev : quick[0].duration));
           setAutoplayIds((prev) => (prev.length > 0 ? prev : quick.slice(1, 9).map((t) => t.id)));
         } else {
           setCurrentTrackId((prev) => prev ?? INITIAL_TRACKS[0].id);
@@ -1077,8 +1521,8 @@ export default function App() {
             prev.length > 0 ? prev : INITIAL_TRACKS.slice(1, 7).map((t) => t.id)
           );
         }
-        if (Array.isArray(data.sections)) {
-          setYtmHomeSections(data.sections);
+        if (Array.isArray(data.sections) && data.sections.length > 0) {
+          setYtmHomeSections((prev) => (prev.length > 0 ? prev : data.sections));
         }
       })
       .catch(() => {
@@ -1334,7 +1778,33 @@ export default function App() {
     activeSimilarityFocus,
   ]);
 
-  const lastRecSignatureRef = useRef<string>('');
+  const lastRecSignatureRef = useRef<string>(
+    startupCache.home?.signature ? `${startupCache.home.signature}#0` : ''
+  );
+
+  const persistHomeCache = useCallback(
+    (next: Partial<CachedHomeState>) => {
+      try {
+        const existingRaw = localStorage.getItem(STORAGE_KEYS.homeCache);
+        const existing = existingRaw ? (JSON.parse(existingRaw) as Partial<CachedHomeState>) : {};
+        const merged: CachedHomeState = {
+          quickPicks: next.quickPicks ?? existing.quickPicks ?? ytmHomeQuickPicks,
+          recommendedPlaylists:
+            next.recommendedPlaylists ?? existing.recommendedPlaylists ?? ytmRecommendedPlaylists,
+          basisLabel:
+            next.basisLabel !== undefined
+              ? next.basisLabel
+              : existing.basisLabel ?? recommendationBasis,
+          sections: next.sections ?? existing.sections ?? ytmHomeSections,
+          signature: next.signature ?? existing.signature ?? '',
+        };
+        localStorage.setItem(STORAGE_KEYS.homeCache, JSON.stringify(merged));
+      } catch {
+        // ignore quota
+      }
+    },
+    [ytmHomeQuickPicks, ytmRecommendedPlaylists, recommendationBasis, ytmHomeSections]
+  );
 
   useEffect(() => {
     const hasSignals =
@@ -1362,6 +1832,13 @@ export default function App() {
             if (quick.length > 0) {
               mergeTracks(quick);
               setYtmHomeQuickPicks(quick);
+              persistHomeCache({
+                quickPicks: quick,
+                recommendedPlaylists: [],
+                basisLabel: null,
+                sections: Array.isArray(data.sections) ? data.sections : ytmHomeSections,
+                signature: '',
+              });
             }
           })
           .catch(() => {});
@@ -1400,28 +1877,54 @@ export default function App() {
         const quick: Track[] = Array.isArray(data.quickPicks)
           ? data.quickPicks.map(normalizeApiTrack)
           : [];
+        const nextPlaylists: YtmSearchPlaylist[] = Array.isArray(data.recommendedPlaylists)
+          ? data.recommendedPlaylists
+          : ytmRecommendedPlaylists;
+        const nextBasis =
+          typeof data.basisLabel === 'string' && data.basisLabel.trim()
+            ? data.basisLabel.trim()
+            : recommendationBasis;
+
         if (quick.length > 0) {
           mergeTracks(quick);
           setYtmHomeQuickPicks(quick);
         }
         if (Array.isArray(data.recommendedPlaylists)) {
-          setYtmRecommendedPlaylists(data.recommendedPlaylists);
+          setYtmRecommendedPlaylists(nextPlaylists);
         }
-        if (typeof data.basisLabel === 'string' && data.basisLabel.trim()) {
-          setRecommendationBasis(data.basisLabel.trim());
+        if (nextBasis) {
+          setRecommendationBasis(nextBasis);
+        }
+        if (quick.length > 0) {
+          persistHomeCache({
+            quickPicks: quick,
+            recommendedPlaylists: nextPlaylists,
+            basisLabel: nextBasis,
+            sections: ytmHomeSections,
+            signature: tasteProfile.signature,
+          });
         }
       } catch {
         // keep current home feed on transient error
       } finally {
         if (!cancelled) setIsRefreshingRecommendations(false);
       }
-    }, recommendationRefreshNonce > 0 || activeSimilarityFocus ? 100 : 850);
+    }, recommendationRefreshNonce > 0 || activeSimilarityFocus ? 100 : 250);
 
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [tasteProfile, recommendationRefreshNonce, activeSimilarityFocus, mergeTracks]);
+  }, [
+    tasteProfile,
+    recommendationRefreshNonce,
+    activeSimilarityFocus,
+    mergeTracks,
+    persistHomeCache,
+    ytmHomeSections,
+    ytmRecommendedPlaylists,
+    recommendationBasis,
+  ]);
 
   // Live YT Music Search (debounced 350ms)
   useEffect(() => {
@@ -2631,6 +3134,7 @@ export default function App() {
         muted={muted}
         crossfadeSeconds={crossfadeSeconds}
         seekTarget={seekTarget}
+        initialResumeTime={initialResumeTimeRef.current}
         visible={showVideoStage && currentTrack?.source === 'youtube' && !isMiniPlayer}
         onTimeUpdate={(time, dur) => {
           setCurrentTime(time);
@@ -2677,7 +3181,7 @@ export default function App() {
 
   return (
     <div
-      className={`min-h-screen w-full transition-colors ${
+      className={`min-h-screen w-full ${
         isMaximized
           ? 'h-screen flex flex-col bg-zinc-100 dark:bg-[#111113]'
           : 'min-h-screen flex items-center justify-center p-4 lg:p-6 bg-gradient-to-br from-zinc-300 via-zinc-200 to-zinc-300 dark:from-[#0a0a0d] dark:via-[#121318] dark:to-[#0a0a0c]'
@@ -2693,12 +3197,20 @@ export default function App() {
 
       {/* Unified App Shell (Spotify-style seamless outer frame + rounded panels) */}
       <div
-        className={`flex flex-col overflow-hidden bg-[#eff0f3] dark:bg-black text-zinc-900 dark:text-zinc-100 transition-colors ${
+        id="app-shell-frame"
+        className={`relative flex flex-col overflow-hidden bg-[#eff0f3] dark:bg-black text-zinc-900 dark:text-zinc-100 ${
           isMaximized
             ? 'w-full h-screen'
             : 'w-full max-w-[1440px] h-[calc(100vh-3rem)] rounded-xl border border-black/15 dark:border-white/[0.12] shadow-2xl'
         }`}
       >
+        <CorruptionTransitionOverlay
+          theme={theme}
+          accentColor={accentColor}
+          layoutKey={`${currentNav.view}-${isNowPlayingOpen ? 'np' : 'main'}`}
+          request={corruptionTransition}
+          onComplete={handleCorruptionComplete}
+        />
         <TitleBar
           searchQuery={searchQuery}
           onSearchChange={handleSearchChange}
@@ -2718,7 +3230,8 @@ export default function App() {
           isHomeActive={!isNowPlayingOpen && currentNav.view === 'home'}
           isExploreActive={!isNowPlayingOpen && currentNav.view === 'explore'}
           theme={theme}
-          onSetTheme={(nextTheme) => setTheme(nextTheme)}
+          onSetTheme={handleSetTheme}
+          isThemeLocked={isThemeLocked}
           accentColor={accentColor}
           onAccentColorChange={(hex) => setAccentColor(normalizeHexColor(hex))}
           isMaximized={isMaximized}
@@ -2745,7 +3258,7 @@ export default function App() {
         />
 
         {/* Workspace Body */}
-        <div className="flex-1 flex min-h-0 overflow-hidden relative px-2 gap-2">
+        <div className="flex-1 flex min-h-0 overflow-hidden relative z-10 px-2 gap-2">
           <Sidebar
             activeView={currentNav.view}
             activePlaylistId={currentNav.playlistId}
@@ -2812,7 +3325,7 @@ export default function App() {
               onClose={() => setIsNowPlayingOpen(false)}
             />
           ) : (
-            <main className="flex-1 overflow-y-auto px-6 lg:px-10 py-7 space-y-10 rounded-xl border border-black/[0.06] dark:border-white/[0.04] bg-white dark:bg-[#121212]">
+            <main className="corruption-panel flex-1 overflow-y-auto px-6 lg:px-10 py-7 space-y-10 rounded-xl border border-black/[0.06] dark:border-white/[0.04] bg-white dark:bg-[#121212]">
               {/* HOME VIEW */}
               {currentNav.view === 'home' && (
                 <>

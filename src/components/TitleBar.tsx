@@ -46,7 +46,8 @@ interface TitleBarProps {
   isHomeActive?: boolean;
   isExploreActive?: boolean;
   theme: 'dark' | 'light';
-  onSetTheme: (theme: 'dark' | 'light') => void;
+  onSetTheme: (theme: 'dark' | 'light', triggerEl?: HTMLElement | null) => void;
+  isThemeLocked?: boolean;
   accentColor: string;
   onAccentColorChange: (hex: string) => void;
   isMaximized: boolean;
@@ -86,6 +87,7 @@ export function TitleBar({
   isExploreActive = false,
   theme,
   onSetTheme,
+  isThemeLocked = false,
   accentColor,
   onAccentColorChange,
   isMaximized,
@@ -484,8 +486,9 @@ export function TitleBar({
                 <div className="grid grid-cols-2 gap-1.5 p-1 rounded-lg bg-black/[0.05] dark:bg-white/[0.06]">
                   <button
                     type="button"
-                    onClick={() => onSetTheme('dark')}
-                    className={`flex items-center justify-center gap-1.5 h-8 rounded-md text-xs font-medium transition-colors ${
+                    disabled={isThemeLocked}
+                    onClick={(e) => onSetTheme('dark', e.currentTarget)}
+                    className={`flex items-center justify-center gap-1.5 h-8 rounded-md text-xs font-medium transition-colors disabled:opacity-60 disabled:cursor-not-allowed ${
                       theme === 'dark'
                         ? 'bg-white dark:bg-[#323238] text-zinc-950 dark:text-white shadow-sm'
                         : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
@@ -496,8 +499,9 @@ export function TitleBar({
                   </button>
                   <button
                     type="button"
-                    onClick={() => onSetTheme('light')}
-                    className={`flex items-center justify-center gap-1.5 h-8 rounded-md text-xs font-medium transition-colors ${
+                    disabled={isThemeLocked}
+                    onClick={(e) => onSetTheme('light', e.currentTarget)}
+                    className={`flex items-center justify-center gap-1.5 h-8 rounded-md text-xs font-medium transition-colors disabled:opacity-60 disabled:cursor-not-allowed ${
                       theme === 'light'
                         ? 'bg-white dark:bg-[#323238] text-zinc-950 dark:text-white shadow-sm'
                         : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'

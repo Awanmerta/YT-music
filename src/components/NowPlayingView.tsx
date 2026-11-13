@@ -128,7 +128,7 @@ export function NowPlayingView({
   }, [activeTab, activeLyricIndex]);
 
   return (
-    <div className="flex-1 overflow-hidden flex flex-col lg:flex-row gap-8 px-6 lg:px-12 py-8 rounded-xl border border-black/[0.06] dark:border-white/[0.04] bg-white dark:bg-[#121212]">
+    <div className="corruption-panel flex-1 overflow-hidden flex flex-col lg:flex-row gap-8 px-6 lg:px-12 py-8 rounded-xl border border-black/[0.06] dark:border-white/[0.04] bg-white dark:bg-[#121212]">
       {/* Left Stage: Square Artwork / Visualizer / YouTube Video */}
       <div className="lg:w-[46%] flex flex-col items-center justify-center shrink-0">
         <div className="flex items-center gap-1 p-1 rounded-lg bg-black/[0.05] dark:bg-white/[0.06] border border-black/[0.08] dark:border-white/[0.08] mb-5">

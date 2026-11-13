@@ -27,7 +27,7 @@ export function normalizeHexColor(input: string): string {
   return DEFAULT_ACCENT_COLOR;
 }
 
-function hexToRgb(hex: string): [number, number, number] {
+export function hexToRgb(hex: string): [number, number, number] {
   const norm = normalizeHexColor(hex);
   return [
     parseInt(norm.slice(1, 3), 16),
@@ -36,7 +36,7 @@ function hexToRgb(hex: string): [number, number, number] {
   ];
 }
 
-function mixRgb(
+export function mixRgb(
   a: [number, number, number],
   b: [number, number, number],
   t: number

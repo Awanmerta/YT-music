@@ -86,3 +86,17 @@ input[type='range'].fluent-slider:focus {
   app-region: no-drag;
 }
 
+/* Atomic single-frame theme swap lock + Persistent under-UI corruption mist backdrop */
+html.theme-switching,
+html.theme-switching *,
+html.theme-switching *::before,
+html.theme-switching *::after {
+  transition-property: none !important;
+  transition-duration: 0s !important;
+  transition-delay: 0s !important;
+}
+
+html.corruption-mist-active .corruption-panel,
+html.corruption-active .corruption-panel {
+  background-color: transparent !important;
+}
