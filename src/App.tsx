@@ -813,6 +813,9 @@ export default function App() {
   // Audio Playback State
   const [currentTrackId, setCurrentTrackId] = useState<string | null>(null);
   const [queueIds, setQueueIds] = useState<string[]>([]);
+  const [contextQueueIds, setContextQueueIds] = useState<string[]>([]);
+  const [contextLabel, setContextLabel] = useState<string | null>(null);
+  const [autoplayIds, setAutoplayIds] = useState<string[]>([]);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [trackDuration, setTrackDuration] = useState(210);
@@ -1026,9 +1029,32 @@ export default function App() {
   }, [showToast]);
 
   const queueTracks = useMemo(
-    () => queueIds.map((id) => tracks.find((t) => t.id === id)).filter((t): t is Track => Boolean(t)),
-    [queueIds, tracks]
+    () =>
+      queueIds
+        .filter((id) => id !== currentTrackId)
+        .map((id) => tracks.find((t) => t.id === id))
+        .filter((t): t is Track => Boolean(t)),
+    [queueIds, currentTrackId, tracks]
   );
+
+  const contextQueueTracks = useMemo(
+    () =>
+      contextQueueIds
+        .map((id) => tracks.find((t) => t.id === id))
+        .filter((t): t is Track => Boolean(t)),
+    [contextQueueIds, tracks]
+  );
+
+  const nextFromContextTracks = useMemo(() => {
+    if (contextQueueTracks.length === 0) return [];
+    const idx = contextQueueTracks.findIndex((t) => t.id === currentTrackId);
+    if (idx >= 0) {
+      return contextQueueTracks.slice(idx + 1);
+    }
+    return contextQueueTracks.filter((t) => t.id !== currentTrackId);
+  }, [contextQueueTracks, currentTrackId]);
+
+  const autoplayTracksRef = useRef<Track[]>([]);
 
   // Fetch Live YT Music Home Feed on mount
   useEffect(() => {
@@ -1044,10 +1070,12 @@ export default function App() {
           setYtmHomeQuickPicks((prev) => (prev.length > 0 ? prev : quick));
           setCurrentTrackId((prev) => prev ?? quick[0].id);
           setTrackDuration((prev) => prev || quick[0].duration);
-          setQueueIds((prev) => (prev.length > 0 ? prev : quick.slice(0, 8).map((t) => t.id)));
+          setAutoplayIds((prev) => (prev.length > 0 ? prev : quick.slice(1, 9).map((t) => t.id)));
         } else {
           setCurrentTrackId((prev) => prev ?? INITIAL_TRACKS[0].id);
-          setQueueIds((prev) => (prev.length > 0 ? prev : INITIAL_TRACKS.slice(0, 6).map((t) => t.id)));
+          setAutoplayIds((prev) =>
+            prev.length > 0 ? prev : INITIAL_TRACKS.slice(1, 7).map((t) => t.id)
+          );
         }
         if (Array.isArray(data.sections)) {
           setYtmHomeSections(data.sections);
@@ -1056,7 +1084,9 @@ export default function App() {
       .catch(() => {
         if (cancelled) return;
         setCurrentTrackId((prev) => prev ?? INITIAL_TRACKS[0].id);
-        setQueueIds((prev) => (prev.length > 0 ? prev : INITIAL_TRACKS.slice(0, 6).map((t) => t.id)));
+        setAutoplayIds((prev) =>
+          prev.length > 0 ? prev : INITIAL_TRACKS.slice(1, 7).map((t) => t.id)
+        );
       })
       .finally(() => {
         if (!cancelled) setIsLoadingHome(false);
@@ -1637,13 +1667,12 @@ export default function App() {
         }
         if (upNext.length > 0) {
           mergeTracks(upNext);
-          setQueueIds((prev) => {
-            const merged = [...prev];
-            for (const item of upNext) {
-              if (!merged.includes(item.id)) merged.push(item.id);
-            }
-            return merged.slice(0, 25);
-          });
+          setAutoplayIds(
+            upNext
+              .filter((item) => item.id !== currentTrackMetaId)
+              .map((item) => item.id)
+              .slice(0, 25)
+          );
         }
       })
       .catch(() => {})
@@ -1667,8 +1696,41 @@ export default function App() {
   ]);
 
   // Next / Play / Prev / Seek
+  const handleNextRef = useRef<() => void>(() => {});
+
+  const startTrackAudio = useCallback(
+    (track: Track, useCrossfade: boolean) => {
+      const prevSource = currentTrack?.source;
+      setCurrentTrackId(track.id);
+      setCurrentTime(0);
+      setTrackDuration(track.duration);
+      setIsPlaying(true);
+      recordRecent(track.id);
+
+      if (track.source === 'youtube') {
+        if (useCrossfade && prevSource && prevSource !== 'youtube') {
+          audioEngine.fadeOut(crossfadeSeconds);
+        } else {
+          audioEngine.stop();
+        }
+      } else {
+        setShowVideoStage(false);
+        audioEngine.startTrack(
+          track,
+          0,
+          (time, dur) => {
+            setCurrentTime(time);
+            setTrackDuration(dur);
+          },
+          () => handleNextRef.current(),
+          useCrossfade ? crossfadeSeconds : 0
+        );
+      }
+    },
+    [currentTrack?.source, crossfadeSeconds, recordRecent]
+  );
+
   const handleNext = useCallback(() => {
-    if (queueTracks.length === 0) return;
     if (repeatMode === 'one' && currentTrack) {
       setCurrentTime(0);
       if (currentTrack.source === 'youtube') {
@@ -1682,65 +1744,92 @@ export default function App() {
             setCurrentTime(time);
             setTrackDuration(dur);
           },
-          handleNext
+          () => handleNextRef.current()
         );
       }
       setIsPlaying(true);
       return;
     }
 
-    const currentIdx = queueTracks.findIndex((t) => t.id === currentTrackId);
-    let nextIdx = 0;
-
-    if (shuffle && queueTracks.length > 1) {
-      do {
-        nextIdx = Math.floor(Math.random() * queueTracks.length);
-      } while (nextIdx === currentIdx);
-    } else if (currentIdx >= 0 && currentIdx < queueTracks.length - 1) {
-      nextIdx = currentIdx + 1;
-    } else if (repeatMode === 'all') {
-      nextIdx = 0;
-    } else {
-      setIsPlaying(false);
-      audioEngine.pause();
+    // 1. Explicitly queued songs ("Next in queue") always play immediately after the current track
+    if (queueTracks.length > 0) {
+      const nextQueued = queueTracks[0];
+      setQueueIds((prev) => prev.filter((id) => id !== nextQueued.id));
+      startTrackAudio(nextQueued, crossfadeSeconds > 0);
       return;
     }
 
-    const nextTrack = queueTracks[nextIdx];
-    if (!nextTrack) return;
-    setCurrentTrackId(nextTrack.id);
-    setCurrentTime(0);
-    setTrackDuration(nextTrack.duration);
-    setIsPlaying(true);
-    recordRecent(nextTrack.id);
+    // 2. Active playlist / collection context ("Next from ...")
+    if (contextQueueTracks.length > 0) {
+      const currentIdx = contextQueueTracks.findIndex((t) => t.id === currentTrackId);
+      let nextTrack: Track | null = null;
 
-    if (nextTrack.source === 'youtube') {
-      if (crossfadeSeconds > 0 && currentTrack?.source !== 'youtube') {
-        audioEngine.fadeOut(crossfadeSeconds);
-      } else {
-        audioEngine.stop();
+      if (shuffle && contextQueueTracks.length > 1) {
+        let nextIdx = 0;
+        do {
+          nextIdx = Math.floor(Math.random() * contextQueueTracks.length);
+        } while (nextIdx === currentIdx);
+        nextTrack = contextQueueTracks[nextIdx] ?? null;
+      } else if (currentIdx >= 0 && currentIdx < contextQueueTracks.length - 1) {
+        nextTrack = contextQueueTracks[currentIdx + 1] ?? null;
+      } else if (currentIdx < 0) {
+        nextTrack = contextQueueTracks[0] ?? null;
+      } else if (repeatMode === 'all') {
+        nextTrack = contextQueueTracks[0] ?? null;
       }
-    } else {
-      audioEngine.startTrack(
-        nextTrack,
-        0,
-        (time, dur) => {
-          setCurrentTime(time);
-          setTrackDuration(dur);
-        },
-        handleNext,
-        crossfadeSeconds
-      );
+
+      if (nextTrack) {
+        startTrackAudio(nextTrack, crossfadeSeconds > 0);
+        return;
+      }
     }
-  }, [queueTracks, repeatMode, currentTrack, currentTrackId, shuffle, recordRecent, crossfadeSeconds]);
+
+    // 3. Autoplay (separate from user queue)
+    const availableAutoplay = autoplayTracksRef.current;
+    if (availableAutoplay.length > 0) {
+      const pickIdx =
+        shuffle && availableAutoplay.length > 1
+          ? Math.floor(Math.random() * availableAutoplay.length)
+          : 0;
+      const nextAuto = availableAutoplay[pickIdx] ?? availableAutoplay[0];
+      if (nextAuto) {
+        setAutoplayIds((prev) => prev.filter((id) => id !== nextAuto.id));
+        startTrackAudio(nextAuto, crossfadeSeconds > 0);
+        return;
+      }
+    }
+
+    if (repeatMode === 'all' && currentTrack) {
+      startTrackAudio(currentTrack, false);
+      return;
+    }
+
+    setIsPlaying(false);
+    audioEngine.pause();
+  }, [
+    repeatMode,
+    currentTrack,
+    queueTracks,
+    contextQueueTracks,
+    currentTrackId,
+    shuffle,
+    crossfadeSeconds,
+    startTrackAudio,
+  ]);
+
+  handleNextRef.current = handleNext;
 
   const playTrack = useCallback(
-    (track: Track, customQueue?: Track[]) => {
+    (track: Track, customQueue?: Track[], customContextLabel?: string) => {
       if (customQueue && customQueue.length > 0) {
-        setQueueIds(customQueue.map((t) => t.id));
-      } else if (!queueIds.includes(track.id)) {
-        setQueueIds((prev) => [track.id, ...prev]);
+        setContextQueueIds(customQueue.map((t) => t.id));
+        setContextLabel(customContextLabel || null);
+      } else if (currentTrackId !== track.id) {
+        setContextQueueIds([]);
+        setContextLabel(null);
       }
+      setQueueIds((prev) => prev.filter((id) => id !== track.id));
+      setAutoplayIds((prev) => prev.filter((id) => id !== track.id));
 
       if (currentTrackId === track.id) {
         if (isPlaying) {
@@ -1756,41 +1845,42 @@ export default function App() {
                 setCurrentTime(time);
                 setTrackDuration(dur);
               },
-              handleNext
+              () => handleNextRef.current()
             );
           }
         }
         return;
       }
 
-      const prevSource = currentTrack?.source;
-      setCurrentTrackId(track.id);
-      setCurrentTime(0);
-      setTrackDuration(track.duration);
-      setIsPlaying(true);
-      recordRecent(track.id);
-
-      if (track.source === 'youtube') {
-        if (crossfadeSeconds > 0 && isPlaying && prevSource && prevSource !== 'youtube') {
-          audioEngine.fadeOut(crossfadeSeconds);
-        } else {
-          audioEngine.stop();
-        }
-      } else {
-        setShowVideoStage(false);
-        audioEngine.startTrack(
-          track,
-          0,
-          (time, dur) => {
-            setCurrentTime(time);
-            setTrackDuration(dur);
-          },
-          handleNext,
-          isPlaying ? crossfadeSeconds : 0
-        );
-      }
+      startTrackAudio(track, isPlaying && crossfadeSeconds > 0);
     },
-    [queueIds, currentTrackId, currentTrack?.source, isPlaying, currentTime, handleNext, recordRecent, crossfadeSeconds]
+    [currentTrackId, isPlaying, currentTime, crossfadeSeconds, startTrackAudio]
+  );
+
+  const playFromQueue = useCallback(
+    (track: Track) => {
+      setQueueIds((prev) => prev.filter((id) => id !== track.id));
+      startTrackAudio(track, isPlaying && crossfadeSeconds > 0);
+    },
+    [isPlaying, crossfadeSeconds, startTrackAudio]
+  );
+
+  const playFromContext = useCallback(
+    (track: Track) => {
+      setQueueIds((prev) => prev.filter((id) => id !== track.id));
+      startTrackAudio(track, isPlaying && crossfadeSeconds > 0);
+    },
+    [isPlaying, crossfadeSeconds, startTrackAudio]
+  );
+
+  const playFromAutoplay = useCallback(
+    (track: Track) => {
+      setAutoplayIds((prev) => prev.filter((id) => id !== track.id));
+      setContextQueueIds([]);
+      setContextLabel(null);
+      startTrackAudio(track, isPlaying && crossfadeSeconds > 0);
+    },
+    [isPlaying, crossfadeSeconds, startTrackAudio]
   );
 
   const handleTogglePlay = useCallback(() => {
@@ -1808,11 +1898,11 @@ export default function App() {
             setCurrentTime(time);
             setTrackDuration(dur);
           },
-          handleNext
+          () => handleNextRef.current()
         );
       }
     }
-  }, [currentTrack, isPlaying, currentTime, handleNext]);
+  }, [currentTrack, isPlaying, currentTime]);
 
   const handlePrev = useCallback(() => {
     if (!currentTrack) return;
@@ -1825,34 +1915,41 @@ export default function App() {
       }
       return;
     }
-    const idx = queueTracks.findIndex((t) => t.id === currentTrack.id);
-    const prevIdx = idx > 0 ? idx - 1 : queueTracks.length - 1;
-    const prevTrack = queueTracks[prevIdx];
-    if (!prevTrack) return;
-    setCurrentTrackId(prevTrack.id);
-    setCurrentTime(0);
-    setTrackDuration(prevTrack.duration);
-    setIsPlaying(true);
-    recordRecent(prevTrack.id);
-    if (prevTrack.source === 'youtube') {
-      if (crossfadeSeconds > 0 && currentTrack.source !== 'youtube') {
-        audioEngine.fadeOut(crossfadeSeconds);
-      } else {
-        audioEngine.stop();
+
+    let prevTrack: Track | undefined;
+    if (contextQueueTracks.length > 1) {
+      const idx = contextQueueTracks.findIndex((t) => t.id === currentTrack.id);
+      if (idx >= 0) {
+        const prevIdx = idx > 0 ? idx - 1 : contextQueueTracks.length - 1;
+        prevTrack = contextQueueTracks[prevIdx];
       }
-    } else {
-      audioEngine.startTrack(
-        prevTrack,
-        0,
-        (time, dur) => {
-          setCurrentTime(time);
-          setTrackDuration(dur);
-        },
-        handleNext,
-        crossfadeSeconds
-      );
     }
-  }, [currentTrack, currentTime, queueTracks, recordRecent, handleNext, crossfadeSeconds]);
+    if (!prevTrack) {
+      const prevRecentId = recentIds.find((id) => id !== currentTrack.id);
+      if (prevRecentId) {
+        prevTrack = tracks.find((t) => t.id === prevRecentId);
+      }
+    }
+    if (!prevTrack) {
+      setCurrentTime(0);
+      if (currentTrack.source === 'youtube') {
+        setSeekTarget({ time: 0, nonce: Date.now() });
+      } else {
+        audioEngine.seek(currentTrack, 0);
+      }
+      return;
+    }
+
+    startTrackAudio(prevTrack, crossfadeSeconds > 0);
+  }, [
+    currentTrack,
+    currentTime,
+    contextQueueTracks,
+    recentIds,
+    tracks,
+    crossfadeSeconds,
+    startTrackAudio,
+  ]);
 
   const autoCrossfadeTriggeredForRef = useRef<string | null>(null);
   useEffect(() => {
@@ -1879,7 +1976,12 @@ export default function App() {
   useEffect(() => {
     if (crossfadeSeconds <= 0 || !isPlaying || !currentTrackId) return;
     if (repeatMode === 'one') return;
-    if (queueTracks.length <= 1 && repeatMode !== 'all') return;
+    const hasUpcoming =
+      queueTracks.length > 0 ||
+      nextFromContextTracks.length > 0 ||
+      autoplayTracksRef.current.length > 0 ||
+      autoplayIds.length > 0;
+    if (!hasUpcoming && repeatMode !== 'all') return;
     if (trackDuration <= crossfadeSeconds + 6) return;
 
     const remaining = trackDuration - currentTime;
@@ -1899,6 +2001,8 @@ export default function App() {
     trackDuration,
     repeatMode,
     queueTracks.length,
+    nextFromContextTracks.length,
+    autoplayIds.length,
     handleNext,
   ]);
 
@@ -2251,10 +2355,10 @@ export default function App() {
       });
 
       setTracks((prev) => [...imported, ...prev]);
-      playTrack(imported[0], [...imported, ...queueTracks]);
+      playTrack(imported[0], imported, 'Local Files');
       showToast(`Imported ${imported.length} local audio ${imported.length === 1 ? 'file' : 'files'}`);
     },
-    [tracks.length, playTrack, queueTracks, showToast]
+    [tracks.length, playTrack, showToast]
   );
 
   const addYouTubeUrl = useCallback(
@@ -2462,17 +2566,42 @@ export default function App() {
       .filter((t): t is Track => Boolean(t));
   }, [activePlaylist, activeRemotePlaylist, tracks]);
 
+  const rawAutoplayTracks = useMemo(() => {
+    const exclude = new Set<string>([
+      ...(currentTrackId ? [currentTrackId] : []),
+      ...queueIds,
+      ...nextFromContextTracks.map((t) => t.id),
+    ]);
+    const raw = autoplayIds
+      .filter((id) => !exclude.has(id))
+      .map((id) => tracks.find((t) => t.id === id))
+      .filter((t): t is Track => Boolean(t));
+    return rankAndFilterTasteTracks(raw);
+  }, [autoplayIds, currentTrackId, queueIds, nextFromContextTracks, tracks, rankAndFilterTasteTracks]);
+
   const relatedTracks = useMemo(() => {
     if (!currentTrack) return rankAndFilterTasteTracks(tracks).slice(0, 6);
     const seen = new Set<string>([currentTrack.id]);
     const raw: Track[] = [];
-    for (const candidate of [...ytmHomeQuickPicks, ...queueTracks, ...tracks]) {
+    for (const candidate of [...ytmHomeQuickPicks, ...rawAutoplayTracks, ...queueTracks, ...tracks]) {
       if (seen.has(candidate.id)) continue;
       seen.add(candidate.id);
       raw.push(candidate);
     }
     return rankAndFilterTasteTracks(raw).slice(0, 8);
-  }, [tracks, queueTracks, ytmHomeQuickPicks, currentTrack, rankAndFilterTasteTracks]);
+  }, [tracks, queueTracks, rawAutoplayTracks, ytmHomeQuickPicks, currentTrack, rankAndFilterTasteTracks]);
+
+  const autoplayTracks = useMemo(() => {
+    if (rawAutoplayTracks.length > 0) return rawAutoplayTracks;
+    const exclude = new Set<string>([
+      ...(currentTrackId ? [currentTrackId] : []),
+      ...queueIds,
+      ...nextFromContextTracks.map((t) => t.id),
+    ]);
+    return relatedTracks.filter((t) => !exclude.has(t.id));
+  }, [rawAutoplayTracks, relatedTracks, currentTrackId, queueIds, nextFromContextTracks]);
+
+  autoplayTracksRef.current = autoplayTracks;
 
   // Persistent YouTube Bridge Element (never unmounts when switching views!)
   const youtubeBridge = (
@@ -2654,6 +2783,9 @@ export default function App() {
               isPlaying={isPlaying}
               currentTime={currentTime}
               queue={queueTracks}
+              contextTracks={nextFromContextTracks}
+              contextLabel={contextLabel}
+              autoplayTracks={autoplayTracks}
               relatedTracks={relatedTracks}
               activeTab={nowPlayingTab}
               showVideoStage={showVideoStage}
@@ -2661,8 +2793,18 @@ export default function App() {
               onToggleVideoStage={setShowVideoStage}
               onChangeTab={setNowPlayingTab}
               onPlayTrack={(t) => playTrack(t)}
+              onPlayFromQueue={playFromQueue}
+              onPlayFromContext={playFromContext}
+              onPlayFromAutoplay={playFromAutoplay}
               onRemoveFromQueue={(id) =>
                 setQueueIds((prev) => prev.filter((qId) => qId !== id))
+              }
+              onClearQueue={() => {
+                setQueueIds([]);
+                showToast('String Diminished');
+              }}
+              onRemoveFromAutoplay={(id) =>
+                setAutoplayIds((prev) => prev.filter((aId) => aId !== id))
               }
               onSeek={handleSeek}
               onRetryLyrics={handleRetryLyrics}
@@ -2740,7 +2882,8 @@ export default function App() {
                           type="button"
                           disabled={homeDisplayTracks.length === 0}
                           onClick={() =>
-                            homeDisplayTracks[0] && playTrack(homeDisplayTracks[0], homeDisplayTracks)
+                            homeDisplayTracks[0] &&
+                            playTrack(homeDisplayTracks[0], homeDisplayTracks, 'Speed dial')
                           }
                           className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-black/10 dark:border-white/[0.1] text-xs font-medium text-zinc-800 dark:text-zinc-200 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors whitespace-nowrap"
                         >
@@ -2768,7 +2911,7 @@ export default function App() {
                             <button
                               key={track.id}
                               type="button"
-                              onClick={() => playTrack(track, homeDisplayTracks)}
+                              onClick={() => playTrack(track, homeDisplayTracks, 'Speed dial')}
                               onContextMenu={(e) => {
                                 e.preventDefault();
                                 e.stopPropagation();
@@ -2820,7 +2963,8 @@ export default function App() {
                         type="button"
                         disabled={homeDisplayTracks.length === 0}
                         onClick={() =>
-                          homeDisplayTracks[0] && playTrack(homeDisplayTracks[0], homeDisplayTracks)
+                          homeDisplayTracks[0] &&
+                          playTrack(homeDisplayTracks[0], homeDisplayTracks, 'Quick picks')
                         }
                         className="text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white px-3 py-1.5 rounded-lg border border-black/10 dark:border-white/[0.1] hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors whitespace-nowrap"
                       >
@@ -2837,7 +2981,7 @@ export default function App() {
                           isPlaying={isPlaying}
                           isLiked={likedIds.includes(track.id)}
                           tasteFeedback={tasteFeedback[track.id]?.feedback}
-                          onPlayToggle={(t) => playTrack(t, homeDisplayTracks)}
+                          onPlayToggle={(t) => playTrack(t, homeDisplayTracks, 'Quick picks')}
                           onToggleLike={toggleLike}
                           onOpenContextMenu={openTrackContextMenu}
                         />
@@ -3119,7 +3263,7 @@ export default function App() {
                             return (
                               <tr
                                 key={track.id}
-                                onClick={() => playTrack(track, homeDisplayTracks)}
+                                onClick={() => playTrack(track, homeDisplayTracks, 'Top songs')}
                                 onContextMenu={(e) => {
                                   e.preventDefault();
                                   e.stopPropagation();
@@ -3530,7 +3674,9 @@ export default function App() {
                               {ytLikedTracks.length > 0 && (
                                 <button
                                   type="button"
-                                  onClick={() => playTrack(ytLikedTracks[0], ytLikedTracks)}
+                                  onClick={() =>
+                                    playTrack(ytLikedTracks[0], ytLikedTracks, 'YouTube Liked Music')
+                                  }
                                   className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold"
                                 >
                                   <Play size={12} fill="currentColor" />
@@ -3553,7 +3699,9 @@ export default function App() {
                                     isPlaying={isPlaying}
                                     isLiked={likedIds.includes(track.id)}
                                     tasteFeedback={tasteFeedback[track.id]?.feedback}
-                                    onPlayToggle={(t) => playTrack(t, ytLikedTracks)}
+                                    onPlayToggle={(t) =>
+                                      playTrack(t, ytLikedTracks, 'YouTube Liked Music')
+                                    }
                                     onToggleLike={toggleLike}
                                     onOpenContextMenu={openTrackContextMenu}
                                   />
@@ -3584,7 +3732,7 @@ export default function App() {
                             isPlaying={isPlaying}
                             isLiked={true}
                             tasteFeedback={tasteFeedback[track.id]?.feedback}
-                            onPlayToggle={(t) => playTrack(t, likedTracks)}
+                            onPlayToggle={(t) => playTrack(t, likedTracks, 'Liked music')}
                             onToggleLike={toggleLike}
                             onOpenContextMenu={openTrackContextMenu}
                           />
@@ -3618,7 +3766,7 @@ export default function App() {
                               isPlaying={isPlaying}
                               isLiked={likedIds.includes(track.id)}
                               tasteFeedback={tasteFeedback[track.id]?.feedback}
-                              onPlayToggle={(t) => playTrack(t, localTracks)}
+                              onPlayToggle={(t) => playTrack(t, localTracks, 'Local Files')}
                               onToggleLike={toggleLike}
                               onOpenContextMenu={openTrackContextMenu}
                             />
@@ -3646,7 +3794,7 @@ export default function App() {
                             isPlaying={isPlaying}
                             isLiked={likedIds.includes(track.id)}
                             tasteFeedback={tasteFeedback[track.id]?.feedback}
-                            onPlayToggle={(t) => playTrack(t, recentTracks)}
+                            onPlayToggle={(t) => playTrack(t, recentTracks, 'Recently Played')}
                             onToggleLike={toggleLike}
                             onOpenContextMenu={openTrackContextMenu}
                           />
@@ -3693,7 +3841,7 @@ export default function App() {
                           disabled={activePlaylistTracks.length === 0}
                           onClick={() =>
                             activePlaylistTracks[0] &&
-                            playTrack(activePlaylistTracks[0], activePlaylistTracks)
+                            playTrack(activePlaylistTracks[0], activePlaylistTracks, activePlaylist.name)
                           }
                           className="flex items-center gap-2 px-5 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-white text-xs font-semibold transition-colors whitespace-nowrap"
                         >
@@ -3708,7 +3856,7 @@ export default function App() {
                             if (activePlaylistTracks.length === 0) return;
                             const shuffled = [...activePlaylistTracks].sort(() => Math.random() - 0.5);
                             setShuffle(true);
-                            playTrack(shuffled[0], shuffled);
+                            playTrack(shuffled[0], shuffled, activePlaylist.name);
                           }}
                           className="flex items-center gap-2 px-4 py-2 rounded-lg border border-black/10 dark:border-white/15 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] disabled:opacity-40 text-xs font-medium text-zinc-800 dark:text-zinc-200 transition-colors whitespace-nowrap"
                         >
@@ -3754,7 +3902,9 @@ export default function App() {
                           isPlaying={isPlaying}
                           isLiked={likedIds.includes(track.id)}
                           tasteFeedback={tasteFeedback[track.id]?.feedback}
-                          onPlayToggle={(t) => playTrack(t, activePlaylistTracks)}
+                          onPlayToggle={(t) =>
+                            playTrack(t, activePlaylistTracks, activePlaylist.name)
+                          }
                           onToggleLike={toggleLike}
                           onOpenContextMenu={openTrackContextMenu}
                           onRemoveFromPlaylist={
@@ -3832,7 +3982,7 @@ export default function App() {
                                 isPlaying={isPlaying}
                                 isLiked={likedIds.includes(track.id)}
                                 tasteFeedback={tasteFeedback[track.id]?.feedback}
-                                onPlayToggle={(t) => playTrack(t, ytmSearchSongs)}
+                                onPlayToggle={(t) => playTrack(t)}
                                 onToggleLike={toggleLike}
                                 onOpenContextMenu={openTrackContextMenu}
                               />
@@ -3895,7 +4045,7 @@ export default function App() {
                                 isPlaying={isPlaying}
                                 isLiked={likedIds.includes(track.id)}
                                 tasteFeedback={tasteFeedback[track.id]?.feedback}
-                                onPlayToggle={(t) => playTrack(t, localOfflineResults)}
+                                onPlayToggle={(t) => playTrack(t)}
                                 onToggleLike={toggleLike}
                                 onOpenContextMenu={openTrackContextMenu}
                               />

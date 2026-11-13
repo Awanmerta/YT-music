@@ -10,6 +10,9 @@ interface NowPlayingViewProps {
   isPlaying: boolean;
   currentTime: number;
   queue: Track[];
+  contextTracks: Track[];
+  contextLabel: string | null;
+  autoplayTracks: Track[];
   relatedTracks: Track[];
   activeTab: NowPlayingTab;
   showVideoStage: boolean;
@@ -17,7 +20,12 @@ interface NowPlayingViewProps {
   onToggleVideoStage: (show: boolean) => void;
   onChangeTab: (tab: NowPlayingTab) => void;
   onPlayTrack: (track: Track) => void;
+  onPlayFromQueue: (track: Track) => void;
+  onPlayFromContext: (track: Track) => void;
+  onPlayFromAutoplay: (track: Track) => void;
   onRemoveFromQueue: (trackId: string) => void;
+  onClearQueue: () => void;
+  onRemoveFromAutoplay: (trackId: string) => void;
   onSeek: (time: number) => void;
   onRetryLyrics?: () => void;
   onOpenTrackContextMenu?: (track: Track, x: number, y: number) => void;
@@ -29,6 +37,9 @@ export function NowPlayingView({
   isPlaying,
   currentTime,
   queue,
+  contextTracks,
+  contextLabel,
+  autoplayTracks,
   relatedTracks,
   activeTab,
   showVideoStage,
@@ -36,7 +47,12 @@ export function NowPlayingView({
   onToggleVideoStage,
   onChangeTab,
   onPlayTrack,
+  onPlayFromQueue,
+  onPlayFromContext,
+  onPlayFromAutoplay,
   onRemoveFromQueue,
+  onClearQueue,
+  onRemoveFromAutoplay,
   onSeek,
   onRetryLyrics,
   onOpenTrackContextMenu,
@@ -239,62 +255,111 @@ export function NowPlayingView({
 
         <div className="flex-1 overflow-y-auto pt-4 pr-1 space-y-1">
           {activeTab === 'up-next' && (
-            <>
-              {queue.length === 0 ? (
-                <div className="py-12 text-center text-sm text-zinc-500 dark:text-zinc-400">
-                  Your queue is empty. Select any track to play.
+            <div className="space-y-5 pb-4">
+              {/* Now Playing */}
+              <section>
+                <h3 className="px-3 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                  Now playing
+                </h3>
+                <div
+                  onContextMenu={(e) => {
+                    if (!onOpenTrackContextMenu) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onOpenTrackContextMenu(currentTrack, e.clientX, e.clientY);
+                  }}
+                  className="group flex items-center gap-3 px-3 py-2 rounded-lg bg-rose-500/10 text-rose-600 dark:text-rose-400"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onPlayTrack(currentTrack)}
+                    className="relative w-10 h-10 rounded overflow-hidden shrink-0 border border-black/10 dark:border-white/10"
+                  >
+                    <AlbumArtwork
+                      src={currentTrack.artwork}
+                      alt={currentTrack.album}
+                      size="xs"
+                      className="w-full h-full"
+                    />
+                    <span className="absolute inset-0 bg-black/45 opacity-0 group-hover:opacity-100 flex items-center justify-center text-white transition-opacity">
+                      <Play size={14} fill="currentColor" />
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onPlayTrack(currentTrack)}
+                    className="flex-1 min-w-0 text-left"
+                  >
+                    <p className="text-[13.5px] font-medium truncate text-rose-600 dark:text-rose-400">
+                      {currentTrack.title}
+                    </p>
+                    <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
+                      {currentTrack.artist} · {currentTrack.album}
+                    </p>
+                  </button>
+
+                  <span className="text-xs font-mono tabular-nums text-zinc-400 dark:text-zinc-500">
+                    {formatTime(currentTrack.duration)}
+                  </span>
                 </div>
-              ) : (
-                queue.map((item, idx) => {
-                  const active = item.id === currentTrack.id;
-                  return (
-                    <div
-                      key={`${item.id}-${idx}`}
-                      onContextMenu={(e) => {
-                        if (!onOpenTrackContextMenu) return;
-                        e.preventDefault();
-                        e.stopPropagation();
-                        onOpenTrackContextMenu(item, e.clientX, e.clientY);
-                      }}
-                      className={`group flex items-center gap-3 px-3 py-2 rounded-lg transition-colors ${
-                        active
-                          ? 'bg-rose-500/10 text-rose-600 dark:text-rose-400'
-                          : 'hover:bg-black/[0.04] dark:hover:bg-white/[0.05]'
-                      }`}
+              </section>
+
+              {/* Next in Queue (Explicitly Queued Tracks) */}
+              {queue.length > 0 && (
+                <section>
+                  <div className="flex items-center justify-between px-3 pb-1.5">
+                    <h3 className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                      Next in queue
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={onClearQueue}
+                      className="text-[11px] font-semibold text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white transition-colors"
                     >
-                      <button
-                        type="button"
-                        onClick={() => onPlayTrack(item)}
-                        className="relative w-10 h-10 rounded overflow-hidden shrink-0 border border-black/10 dark:border-white/10"
+                      Clear queue
+                    </button>
+                  </div>
+                  <div className="space-y-0.5">
+                    {queue.map((item, idx) => (
+                      <div
+                        key={`q-${item.id}-${idx}`}
+                        onContextMenu={(e) => {
+                          if (!onOpenTrackContextMenu) return;
+                          e.preventDefault();
+                          e.stopPropagation();
+                          onOpenTrackContextMenu(item, e.clientX, e.clientY);
+                        }}
+                        className="group flex items-center gap-3 px-3 py-2 rounded-lg hover:bg-black/[0.04] dark:hover:bg-white/[0.05] transition-colors"
                       >
-                        <AlbumArtwork src={item.artwork} alt={item.album} size="xs" className="w-full h-full" />
-                        <span className="absolute inset-0 bg-black/45 opacity-0 group-hover:opacity-100 flex items-center justify-center text-white transition-opacity">
-                          <Play size={14} fill="currentColor" />
-                        </span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => onPlayTrack(item)}
-                        className="flex-1 min-w-0 text-left"
-                      >
-                        <p
-                          className={`text-[13.5px] font-medium truncate ${
-                            active ? 'text-rose-600 dark:text-rose-400' : 'text-zinc-900 dark:text-zinc-100'
-                          }`}
+                        <button
+                          type="button"
+                          onClick={() => onPlayFromQueue(item)}
+                          className="relative w-10 h-10 rounded overflow-hidden shrink-0 border border-black/10 dark:border-white/10"
                         >
-                          {item.title}
-                        </p>
-                        <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
-                          {item.artist} · {item.album}
-                        </p>
-                      </button>
+                          <AlbumArtwork src={item.artwork} alt={item.album} size="xs" className="w-full h-full" />
+                          <span className="absolute inset-0 bg-black/45 opacity-0 group-hover:opacity-100 flex items-center justify-center text-white transition-opacity">
+                            <Play size={14} fill="currentColor" />
+                          </span>
+                        </button>
 
-                      <span className="text-xs font-mono tabular-nums text-zinc-400 dark:text-zinc-500">
-                        {formatTime(item.duration)}
-                      </span>
+                        <button
+                          type="button"
+                          onClick={() => onPlayFromQueue(item)}
+                          className="flex-1 min-w-0 text-left"
+                        >
+                          <p className="text-[13.5px] font-medium truncate text-zinc-900 dark:text-zinc-100">
+                            {item.title}
+                          </p>
+                          <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
+                            {item.artist} · {item.album}
+                          </p>
+                        </button>
 
-                      {!active && (
+                        <span className="text-xs font-mono tabular-nums text-zinc-400 dark:text-zinc-500">
+                          {formatTime(item.duration)}
+                        </span>
+
                         <button
                           type="button"
                           onClick={() => onRemoveFromQueue(item.id)}
@@ -303,12 +368,134 @@ export function NowPlayingView({
                         >
                           <Trash2 size={14} />
                         </button>
-                      )}
-                    </div>
-                  );
-                })
+                      </div>
+                    ))}
+                  </div>
+                </section>
               )}
-            </>
+
+              {/* Next From Context (Playlist / Collection) */}
+              {contextTracks.length > 0 && (
+                <section>
+                  <h3 className="px-3 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 truncate">
+                    Next from: {contextLabel || 'Playlist'}
+                  </h3>
+                  <div className="space-y-0.5">
+                    {contextTracks.map((item, idx) => (
+                      <div
+                        key={`ctx-${item.id}-${idx}`}
+                        onContextMenu={(e) => {
+                          if (!onOpenTrackContextMenu) return;
+                          e.preventDefault();
+                          e.stopPropagation();
+                          onOpenTrackContextMenu(item, e.clientX, e.clientY);
+                        }}
+                        className="group flex items-center gap-3 px-3 py-2 rounded-lg hover:bg-black/[0.04] dark:hover:bg-white/[0.05] transition-colors"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onPlayFromContext(item)}
+                          className="relative w-10 h-10 rounded overflow-hidden shrink-0 border border-black/10 dark:border-white/10"
+                        >
+                          <AlbumArtwork src={item.artwork} alt={item.album} size="xs" className="w-full h-full" />
+                          <span className="absolute inset-0 bg-black/45 opacity-0 group-hover:opacity-100 flex items-center justify-center text-white transition-opacity">
+                            <Play size={14} fill="currentColor" />
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => onPlayFromContext(item)}
+                          className="flex-1 min-w-0 text-left"
+                        >
+                          <p className="text-[13.5px] font-medium truncate text-zinc-900 dark:text-zinc-100">
+                            {item.title}
+                          </p>
+                          <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
+                            {item.artist} · {item.album}
+                          </p>
+                        </button>
+
+                        <span className="text-xs font-mono tabular-nums text-zinc-400 dark:text-zinc-500">
+                          {formatTime(item.duration)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {/* Autoplay (Separate Section Like Spotify) */}
+              {autoplayTracks.length > 0 && (
+                <section className="pt-1 border-t border-black/[0.07] dark:border-white/[0.08]">
+                  <div className="px-3 pt-3 pb-1.5 flex items-baseline justify-between gap-2">
+                    <h3 className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                      Autoplay
+                    </h3>
+                    <span className="text-[11px] text-zinc-400 dark:text-zinc-500 truncate">
+                      Similar songs keep playing after your queue
+                    </span>
+                  </div>
+                  <div className="space-y-0.5">
+                    {autoplayTracks.map((item, idx) => (
+                      <div
+                        key={`auto-${item.id}-${idx}`}
+                        onContextMenu={(e) => {
+                          if (!onOpenTrackContextMenu) return;
+                          e.preventDefault();
+                          e.stopPropagation();
+                          onOpenTrackContextMenu(item, e.clientX, e.clientY);
+                        }}
+                        className="group flex items-center gap-3 px-3 py-2 rounded-lg hover:bg-black/[0.04] dark:hover:bg-white/[0.05] transition-colors"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onPlayFromAutoplay(item)}
+                          className="relative w-10 h-10 rounded overflow-hidden shrink-0 border border-black/10 dark:border-white/10"
+                        >
+                          <AlbumArtwork src={item.artwork} alt={item.album} size="xs" className="w-full h-full" />
+                          <span className="absolute inset-0 bg-black/45 opacity-0 group-hover:opacity-100 flex items-center justify-center text-white transition-opacity">
+                            <Play size={14} fill="currentColor" />
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => onPlayFromAutoplay(item)}
+                          className="flex-1 min-w-0 text-left"
+                        >
+                          <p className="text-[13.5px] font-medium truncate text-zinc-900 dark:text-zinc-100">
+                            {item.title}
+                          </p>
+                          <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
+                            {item.artist} · {item.album}
+                          </p>
+                        </button>
+
+                        <span className="text-xs font-mono tabular-nums text-zinc-400 dark:text-zinc-500">
+                          {formatTime(item.duration)}
+                        </span>
+
+                        <button
+                          type="button"
+                          onClick={() => onRemoveFromAutoplay(item.id)}
+                          aria-label={`Remove ${item.title} from autoplay`}
+                          className="w-7 h-7 flex items-center justify-center rounded text-zinc-400 opacity-0 group-hover:opacity-100 hover:text-rose-500 transition-opacity"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {queue.length === 0 && contextTracks.length === 0 && autoplayTracks.length === 0 && (
+                <p className="px-3 py-4 text-xs text-zinc-500 dark:text-zinc-400">
+                  Right-click any song and choose &ldquo;Add to queue&rdquo; to play it right after this track.
+                </p>
+              )}
+            </div>
           )}
 
           {activeTab === 'lyrics' && (

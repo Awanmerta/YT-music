@@ -1176,7 +1176,7 @@ type DiscordRpcConnectionState =
 
 class DiscordIpcManager {
   enabled = true;
-  clientId = (process.env.DISCORD_CLIENT_ID || '').trim();
+  clientId = '';
   smallImage = DEFAULT_DISCORD_SMALL_IMAGE;
   status: DiscordRpcConnectionState = 'needs_client_id';
   discordUser: string | null = null;
