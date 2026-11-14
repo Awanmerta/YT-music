@@ -75,6 +75,15 @@ function buildThemePalette(targetTheme: 'dark' | 'light', rawAccent: string) {
   const accentColor = normalizeHexColor(rawAccent);
   const accentRgb = hexToRgb(accentColor);
 
+  const settleVeilRgb: [number, number, number] =
+    targetTheme === 'light'
+      ? hexToRgb(mixRgb([228, 228, 234], accentRgb, 0.13))
+      : hexToRgb(mixRgb([6, 6, 10], accentRgb, 0.06));
+  const restingVeilRgb: [number, number, number] =
+    targetTheme === 'light'
+      ? settleVeilRgb
+      : hexToRgb(mixRgb([36, 36, 44], accentRgb, 0.24));
+
   return {
     accentColor,
     finalShellColor: targetTheme === 'light' ? '#eff0f3' : '#000000',
@@ -88,17 +97,16 @@ function buildThemePalette(targetTheme: 'dark' | 'light', rawAccent: string) {
         ? mixRgb([166, 166, 176], accentRgb, 0.14)
         : mixRgb([34, 34, 40], accentRgb, 0.14),
     corruptionBodyColor: targetTheme === 'light' ? '#ffffff' : '#040406',
-    settleVeilColor:
-      targetTheme === 'light'
-        ? mixRgb([228, 228, 234], accentRgb, 0.13)
-        : mixRgb([6, 6, 10], accentRgb, 0.06),
+    settleVeilColor: mixRgb(settleVeilRgb, settleVeilRgb, 0),
+    settleVeilRgb,
+    restingVeilRgb,
     rimColor:
       targetTheme === 'light'
         ? mixRgb([96, 96, 108], accentRgb, 0.28)
         : mixRgb([34, 34, 42], accentRgb, 0.25),
     veinAlpha: targetTheme === 'light' ? 0.72 : 0.82,
-    restingVeilAlpha: targetTheme === 'light' ? 0.34 : 0.48,
-    restingRimAlpha: targetTheme === 'light' ? 0.09 : 0.11,
+    restingVeilAlpha: targetTheme === 'light' ? 0.34 : 0.36,
+    restingRimAlpha: targetTheme === 'light' ? 0.09 : 0.18,
   };
 }
 
@@ -216,11 +224,11 @@ export function CorruptionTransitionOverlay({
       }
       ctx.clip('evenodd');
 
-      // Interpolate from full veil (1.0) into the persistent resting mist opacity
+      // Interpolate from full veil (1.0) into the persistent resting mist tint & opacity
       const t = Math.min(1, q / RESTING_SETTLE_Q);
       const veilAlpha = 1 - (1 - palette.restingVeilAlpha) * Math.pow(t, 1.6);
       ctx.globalAlpha = veilAlpha;
-      ctx.fillStyle = palette.settleVeilColor;
+      ctx.fillStyle = mixRgb(palette.settleVeilRgb, palette.restingVeilRgb, t);
       ctx.fillRect(0, 0, width, height);
 
       const rimAlpha = 0.55 - (0.55 - palette.restingRimAlpha) * t;

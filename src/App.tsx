@@ -241,6 +241,12 @@ function loadStartupCaches(): StartupCacheBundle {
           (typeof parsed.currentTrackId === 'string' && !parsed.currentTrackId.startsWith('local-')
             ? parsed.currentTrackId
             : null);
+        const rawContextLabel = typeof parsed.contextLabel === 'string' ? parsed.contextLabel : null;
+        const isLegacyNonPlaylistContext =
+          rawContextLabel === 'Speed dial' ||
+          rawContextLabel === 'Quick picks' ||
+          rawContextLabel === 'Top songs' ||
+          rawContextLabel === 'Recently Played';
         playback = {
           currentTrack: safeCurrent,
           currentTrackId: safeCurrentId,
@@ -255,12 +261,14 @@ function loadStartupCaches(): StartupCacheBundle {
           queueIds: Array.isArray(parsed.queueIds)
             ? parsed.queueIds.filter((id): id is string => typeof id === 'string' && !id.startsWith('local-'))
             : [],
-          contextQueueIds: Array.isArray(parsed.contextQueueIds)
-            ? parsed.contextQueueIds.filter(
-                (id): id is string => typeof id === 'string' && !id.startsWith('local-')
-              )
-            : [],
-          contextLabel: typeof parsed.contextLabel === 'string' ? parsed.contextLabel : null,
+          contextQueueIds: isLegacyNonPlaylistContext
+            ? []
+            : Array.isArray(parsed.contextQueueIds)
+              ? parsed.contextQueueIds.filter(
+                  (id): id is string => typeof id === 'string' && !id.startsWith('local-')
+                )
+              : [],
+          contextLabel: isLegacyNonPlaylistContext ? null : rawContextLabel,
           autoplayIds: Array.isArray(parsed.autoplayIds)
             ? parsed.autoplayIds.filter(
                 (id): id is string => typeof id === 'string' && !id.startsWith('local-')
@@ -272,9 +280,11 @@ function loadStartupCaches(): StartupCacheBundle {
           queueTracks: Array.isArray(parsed.queueTracks)
             ? parsed.queueTracks.filter((t) => t && t.source !== 'local')
             : [],
-          contextTracks: Array.isArray(parsed.contextTracks)
-            ? parsed.contextTracks.filter((t) => t && t.source !== 'local')
-            : [],
+          contextTracks: isLegacyNonPlaylistContext
+            ? []
+            : Array.isArray(parsed.contextTracks)
+              ? parsed.contextTracks.filter((t) => t && t.source !== 'local')
+              : [],
           activeSimilarityFocus:
             parsed.activeSimilarityFocus && parsed.activeSimilarityFocus.source !== 'local'
               ? parsed.activeSimilarityFocus
@@ -1625,7 +1635,26 @@ export default function App() {
     };
   }, [tasteFeedback]);
 
-  const tasteProfile = useMemo(() => {
+  const tracksRef = useRef(tracks);
+  tracksRef.current = tracks;
+  const currentTrackIdRef = useRef(currentTrackId);
+  currentTrackIdRef.current = currentTrackId;
+  const recentIdsRef = useRef(recentIds);
+  recentIdsRef.current = recentIds;
+  const likedIdsRef = useRef(likedIds);
+  likedIdsRef.current = likedIds;
+  const activeRemotePlaylistRef = useRef(activeRemotePlaylist);
+  activeRemotePlaylistRef.current = activeRemotePlaylist;
+  const ytmHomeQuickPicksRef = useRef(ytmHomeQuickPicks);
+  ytmHomeQuickPicksRef.current = ytmHomeQuickPicks;
+  const ytmHomeSectionsRef = useRef(ytmHomeSections);
+  ytmHomeSectionsRef.current = ytmHomeSections;
+  const ytmRecommendedPlaylistsRef = useRef(ytmRecommendedPlaylists);
+  ytmRecommendedPlaylistsRef.current = ytmRecommendedPlaylists;
+  const recommendationBasisRef = useRef(recommendationBasis);
+  recommendationBasisRef.current = recommendationBasis;
+
+  const buildTasteProfile = useCallback(() => {
     const ignoredArtists = new Set([
       'youtube music',
       'youtube artist',
@@ -1641,6 +1670,12 @@ export default function App() {
       'liked music',
       'favorites',
     ]);
+
+    const currentTracks = tracksRef.current;
+    const currentId = currentTrackIdRef.current;
+    const currentRecentIds = recentIdsRef.current;
+    const currentLikedIds = likedIdsRef.current;
+    const currentRemotePl = activeRemotePlaylistRef.current;
 
     const artistWeights = new Map<string, { label: string; score: number }>();
     const seedVideoIds: string[] = [];
@@ -1695,20 +1730,20 @@ export default function App() {
       }
     }
 
-    const currentTrackObj = tracks.find((t) => t.id === currentTrackId) ?? null;
+    const currentTrackObj = currentTracks.find((t) => t.id === currentId) ?? null;
     addTrackSignal(currentTrackObj, 5, true);
 
-    for (const id of recentIds.slice(0, 10)) {
-      addTrackSignal(tracks.find((t) => t.id === id), 3, true);
+    for (const id of currentRecentIds.slice(0, 10)) {
+      addTrackSignal(currentTracks.find((t) => t.id === id), 3, true);
     }
-    for (const id of likedIds.slice(0, 12)) {
-      addTrackSignal(tracks.find((t) => t.id === id), 2.5, true);
+    for (const id of currentLikedIds.slice(0, 12)) {
+      addTrackSignal(currentTracks.find((t) => t.id === id), 2.5, true);
     }
     for (const tr of ytLikedTracks.slice(0, 12)) {
       addTrackSignal(tr, 2, true);
     }
-    if (activeRemotePlaylist && ytAccountPlaylists.some((p) => p.id === activeRemotePlaylist.id)) {
-      for (const tr of activeRemotePlaylist.tracks.slice(0, 10)) {
+    if (currentRemotePl && ytAccountPlaylists.some((p) => p.id === currentRemotePl.id)) {
+      for (const tr of currentRemotePl.tracks.slice(0, 10)) {
         addTrackSignal(tr, 1.5, seedVideoIds.length < 3);
       }
     }
@@ -1733,16 +1768,13 @@ export default function App() {
       new Set(
         [
           currentTrackObj?.youtubeId,
-          ...recentIds.slice(0, 10).map((id) => tracks.find((t) => t.id === id)?.youtubeId),
+          ...currentRecentIds.slice(0, 10).map((id) => currentTracks.find((t) => t.id === id)?.youtubeId),
           ...tasteSummary.dislikedVideoIds,
         ].filter((v): v is string => Boolean(v))
       )
     );
 
     const excludePlaylistIds = ytAccountPlaylists.map((p) => p.id);
-    const focusKey = activeSimilarityFocus
-      ? `${activeSimilarityFocus.id}:${activeSimilarityFocus.title}`
-      : '';
 
     return {
       seedVideoIds: seedVideoIds.slice(0, 4),
@@ -1762,15 +1794,9 @@ export default function App() {
             genre: activeSimilarityFocus.genre,
           }
         : undefined,
-      signature: `${seedVideoIds.slice(0, 4).join(',')}|${seedArtists.join(',')}|${seedPlaylistTitles.join(',')}|${tasteSummary.dislikedVideoIds.join(',')}|${tasteSummary.dislikedArtists.join(',')}|${focusKey}`,
     };
   }, [
-    tracks,
-    currentTrackId,
-    recentIds,
-    likedIds,
     ytLikedTracks,
-    activeRemotePlaylist,
     ytAccountPlaylists,
     playlists,
     tasteFeedback,
@@ -1778,50 +1804,69 @@ export default function App() {
     activeSimilarityFocus,
   ]);
 
+  // Only deliberate taste/library/focus changes auto-refresh Home — NEVER track playback or recent history
+  const recommendationTriggerKey = useMemo(() => {
+    const ytLikedKey = ytLikedTracks
+      .slice(0, 12)
+      .map((t) => t.youtubeId || t.id)
+      .join(',');
+    const playlistKey = [...ytAccountPlaylists.map((p) => p.title), ...playlists.map((p) => p.name)]
+      .map((t) => t?.trim())
+      .filter(Boolean)
+      .slice(0, 6)
+      .join(',');
+    const feedbackKey = `${tasteSummary.dislikedVideoIds.join(',')}|${tasteSummary.dislikedArtists.join(',')}|${tasteSummary.likedMoreVideoIds.join(',')}|${tasteSummary.likedMoreArtists.join(',')}`;
+    const focusKey = activeSimilarityFocus
+      ? `${activeSimilarityFocus.id}:${activeSimilarityFocus.title}`
+      : '';
+    return `${ytLikedKey}|${playlistKey}|${feedbackKey}|${focusKey}`;
+  }, [ytLikedTracks, ytAccountPlaylists, playlists, tasteSummary, activeSimilarityFocus]);
+
   const lastRecSignatureRef = useRef<string>(
-    startupCache.home?.signature ? `${startupCache.home.signature}#0` : ''
+    startupCache.home?.quickPicks?.length
+      ? `${startupCache.home.signature || recommendationTriggerKey}#0`
+      : ''
   );
 
-  const persistHomeCache = useCallback(
-    (next: Partial<CachedHomeState>) => {
-      try {
-        const existingRaw = localStorage.getItem(STORAGE_KEYS.homeCache);
-        const existing = existingRaw ? (JSON.parse(existingRaw) as Partial<CachedHomeState>) : {};
-        const merged: CachedHomeState = {
-          quickPicks: next.quickPicks ?? existing.quickPicks ?? ytmHomeQuickPicks,
-          recommendedPlaylists:
-            next.recommendedPlaylists ?? existing.recommendedPlaylists ?? ytmRecommendedPlaylists,
-          basisLabel:
-            next.basisLabel !== undefined
-              ? next.basisLabel
-              : existing.basisLabel ?? recommendationBasis,
-          sections: next.sections ?? existing.sections ?? ytmHomeSections,
-          signature: next.signature ?? existing.signature ?? '',
-        };
-        localStorage.setItem(STORAGE_KEYS.homeCache, JSON.stringify(merged));
-      } catch {
-        // ignore quota
-      }
-    },
-    [ytmHomeQuickPicks, ytmRecommendedPlaylists, recommendationBasis, ytmHomeSections]
-  );
+  const persistHomeCache = useCallback((next: Partial<CachedHomeState>) => {
+    try {
+      const existingRaw = localStorage.getItem(STORAGE_KEYS.homeCache);
+      const existing = existingRaw ? (JSON.parse(existingRaw) as Partial<CachedHomeState>) : {};
+      const merged: CachedHomeState = {
+        quickPicks: next.quickPicks ?? existing.quickPicks ?? ytmHomeQuickPicksRef.current,
+        recommendedPlaylists:
+          next.recommendedPlaylists ?? existing.recommendedPlaylists ?? ytmRecommendedPlaylistsRef.current,
+        basisLabel:
+          next.basisLabel !== undefined
+            ? next.basisLabel
+            : existing.basisLabel ?? recommendationBasisRef.current,
+        sections: next.sections ?? existing.sections ?? ytmHomeSectionsRef.current,
+        signature: next.signature ?? existing.signature ?? '',
+      };
+      localStorage.setItem(STORAGE_KEYS.homeCache, JSON.stringify(merged));
+    } catch {
+      // ignore quota
+    }
+  }, []);
 
   useEffect(() => {
+    const profile = buildTasteProfile();
     const hasSignals =
-      tasteProfile.seedVideoIds.length > 0 ||
-      tasteProfile.seedArtists.length > 0 ||
-      tasteProfile.seedPlaylistTitles.length > 0 ||
-      Boolean(tasteProfile.focusTrack);
+      profile.seedVideoIds.length > 0 ||
+      profile.seedArtists.length > 0 ||
+      profile.seedPlaylistTitles.length > 0 ||
+      Boolean(profile.focusTrack);
 
-    const fullSig = `${tasteProfile.signature}#${recommendationRefreshNonce}`;
+    const fullSig = `${recommendationTriggerKey}#${recommendationRefreshNonce}`;
     if (lastRecSignatureRef.current === fullSig) return;
 
     if (!hasSignals) {
-      if (lastRecSignatureRef.current !== '') {
-        lastRecSignatureRef.current = '';
+      if (lastRecSignatureRef.current !== '' || recommendationRefreshNonce > 0) {
+        lastRecSignatureRef.current = fullSig;
         setRecommendationBasis(null);
         setYtmRecommendedPlaylists([]);
         let cancelled = false;
+        setIsRefreshingRecommendations(true);
         void fetch('/api/ytm/home')
           .then((r) => (r.ok ? r.json() : null))
           .then((data) => {
@@ -1836,12 +1881,15 @@ export default function App() {
                 quickPicks: quick,
                 recommendedPlaylists: [],
                 basisLabel: null,
-                sections: Array.isArray(data.sections) ? data.sections : ytmHomeSections,
-                signature: '',
+                sections: Array.isArray(data.sections) ? data.sections : ytmHomeSectionsRef.current,
+                signature: recommendationTriggerKey,
               });
             }
           })
-          .catch(() => {});
+          .catch(() => {})
+          .finally(() => {
+            if (!cancelled) setIsRefreshingRecommendations(false);
+          });
         return () => {
           cancelled = true;
         };
@@ -1853,20 +1901,21 @@ export default function App() {
     const timer = window.setTimeout(async () => {
       setIsRefreshingRecommendations(true);
       try {
+        const freshProfile = buildTasteProfile();
         const res = await fetch('/api/ytm/recommendations', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            seedVideoIds: tasteProfile.seedVideoIds,
-            seedArtists: tasteProfile.seedArtists,
-            seedPlaylistTitles: tasteProfile.seedPlaylistTitles,
-            excludeVideoIds: tasteProfile.excludeVideoIds,
-            excludePlaylistIds: tasteProfile.excludePlaylistIds,
-            dislikedVideoIds: tasteProfile.dislikedVideoIds,
-            dislikedArtists: tasteProfile.dislikedArtists,
-            likedMoreVideoIds: tasteProfile.likedMoreVideoIds,
-            likedMoreArtists: tasteProfile.likedMoreArtists,
-            focusTrack: tasteProfile.focusTrack,
+            seedVideoIds: freshProfile.seedVideoIds,
+            seedArtists: freshProfile.seedArtists,
+            seedPlaylistTitles: freshProfile.seedPlaylistTitles,
+            excludeVideoIds: freshProfile.excludeVideoIds,
+            excludePlaylistIds: freshProfile.excludePlaylistIds,
+            dislikedVideoIds: freshProfile.dislikedVideoIds,
+            dislikedArtists: freshProfile.dislikedArtists,
+            likedMoreVideoIds: freshProfile.likedMoreVideoIds,
+            likedMoreArtists: freshProfile.likedMoreArtists,
+            focusTrack: freshProfile.focusTrack,
           }),
         });
         if (!res.ok || cancelled) return;
@@ -1879,11 +1928,11 @@ export default function App() {
           : [];
         const nextPlaylists: YtmSearchPlaylist[] = Array.isArray(data.recommendedPlaylists)
           ? data.recommendedPlaylists
-          : ytmRecommendedPlaylists;
+          : ytmRecommendedPlaylistsRef.current;
         const nextBasis =
           typeof data.basisLabel === 'string' && data.basisLabel.trim()
             ? data.basisLabel.trim()
-            : recommendationBasis;
+            : recommendationBasisRef.current;
 
         if (quick.length > 0) {
           mergeTracks(quick);
@@ -1900,8 +1949,8 @@ export default function App() {
             quickPicks: quick,
             recommendedPlaylists: nextPlaylists,
             basisLabel: nextBasis,
-            sections: ytmHomeSections,
-            signature: tasteProfile.signature,
+            sections: ytmHomeSectionsRef.current,
+            signature: recommendationTriggerKey,
           });
         }
       } catch {
@@ -1916,14 +1965,12 @@ export default function App() {
       clearTimeout(timer);
     };
   }, [
-    tasteProfile,
+    buildTasteProfile,
+    recommendationTriggerKey,
     recommendationRefreshNonce,
     activeSimilarityFocus,
     mergeTracks,
     persistHomeCache,
-    ytmHomeSections,
-    ytmRecommendedPlaylists,
-    recommendationBasis,
   ]);
 
   // Live YT Music Search (debounced 350ms)
@@ -2074,16 +2121,16 @@ export default function App() {
   }, [historyIdx, history.length]);
 
   const recordRecent = useCallback(
-    (trackId: string) => {
+    (trackId: string, trackSnapshot?: Track) => {
       setRecentIds((prev) => [trackId, ...prev.filter((id) => id !== trackId)].slice(0, 24));
       if (user) {
-        const trackObj = tracks.find((t) => t.id === trackId);
+        const trackObj = trackSnapshot ?? tracksRef.current.find((t) => t.id === trackId);
         if (trackObj && trackObj.source !== 'local') {
           void saveRecentTrackToCloud(user.uid, trackObj).catch(() => {});
         }
       }
     },
-    [user, tracks]
+    [user]
   );
 
   // Fetch real YT Music / LRCLIB Lyrics & Up Next Queue when playing tracks
@@ -2200,15 +2247,30 @@ export default function App() {
 
   // Next / Play / Prev / Seek
   const handleNextRef = useRef<() => void>(() => {});
+  const playbackHistoryRef = useRef<{ items: Track[]; index: number }>({
+    items: startupCache.playback?.currentTrack ? [startupCache.playback.currentTrack] : [],
+    index: startupCache.playback?.currentTrack ? 0 : -1,
+  });
 
   const startTrackAudio = useCallback(
-    (track: Track, useCrossfade: boolean) => {
+    (track: Track, useCrossfade: boolean, historyMode: 'push' | 'navigate' = 'push') => {
       const prevSource = currentTrack?.source;
+      if (historyMode === 'push') {
+        const { items, index } = playbackHistoryRef.current;
+        const head = index >= 0 ? items.slice(0, index + 1) : [];
+        if (head[head.length - 1]?.id !== track.id) {
+          const nextItems = [...head, track].slice(-50);
+          playbackHistoryRef.current = {
+            items: nextItems,
+            index: nextItems.length - 1,
+          };
+        }
+      }
       setCurrentTrackId(track.id);
       setCurrentTime(0);
       setTrackDuration(track.duration);
       setIsPlaying(true);
-      recordRecent(track.id);
+      recordRecent(track.id, track);
 
       if (track.source === 'youtube') {
         if (useCrossfade && prevSource && prevSource !== 'youtube') {
@@ -2258,7 +2320,7 @@ export default function App() {
     if (queueTracks.length > 0) {
       const nextQueued = queueTracks[0];
       setQueueIds((prev) => prev.filter((id) => id !== nextQueued.id));
-      startTrackAudio(nextQueued, crossfadeSeconds > 0);
+      startTrackAudio(nextQueued, crossfadeSeconds > 0, 'push');
       return;
     }
 
@@ -2282,12 +2344,26 @@ export default function App() {
       }
 
       if (nextTrack) {
-        startTrackAudio(nextTrack, crossfadeSeconds > 0);
+        startTrackAudio(nextTrack, crossfadeSeconds > 0, 'push');
         return;
       }
     }
 
-    // 3. Autoplay (separate from user queue)
+    // 3. Forward step through playback history if user backed up with Previous outside a playlist
+    if (contextQueueTracks.length === 0) {
+      const hist = playbackHistoryRef.current;
+      if (hist.index >= 0 && hist.index < hist.items.length - 1) {
+        const nextIdx = hist.index + 1;
+        const nextHistTrack = hist.items[nextIdx];
+        if (nextHistTrack) {
+          playbackHistoryRef.current = { items: hist.items, index: nextIdx };
+          startTrackAudio(nextHistTrack, crossfadeSeconds > 0, 'navigate');
+          return;
+        }
+      }
+    }
+
+    // 4. Autoplay (separate from user queue)
     const availableAutoplay = autoplayTracksRef.current;
     if (availableAutoplay.length > 0) {
       const pickIdx =
@@ -2297,13 +2373,13 @@ export default function App() {
       const nextAuto = availableAutoplay[pickIdx] ?? availableAutoplay[0];
       if (nextAuto) {
         setAutoplayIds((prev) => prev.filter((id) => id !== nextAuto.id));
-        startTrackAudio(nextAuto, crossfadeSeconds > 0);
+        startTrackAudio(nextAuto, crossfadeSeconds > 0, 'push');
         return;
       }
     }
 
     if (repeatMode === 'all' && currentTrack) {
-      startTrackAudio(currentTrack, false);
+      startTrackAudio(currentTrack, false, 'navigate');
       return;
     }
 
@@ -2355,7 +2431,7 @@ export default function App() {
         return;
       }
 
-      startTrackAudio(track, isPlaying && crossfadeSeconds > 0);
+      startTrackAudio(track, isPlaying && crossfadeSeconds > 0, 'push');
     },
     [currentTrackId, isPlaying, currentTime, crossfadeSeconds, startTrackAudio]
   );
@@ -2363,7 +2439,7 @@ export default function App() {
   const playFromQueue = useCallback(
     (track: Track) => {
       setQueueIds((prev) => prev.filter((id) => id !== track.id));
-      startTrackAudio(track, isPlaying && crossfadeSeconds > 0);
+      startTrackAudio(track, isPlaying && crossfadeSeconds > 0, 'push');
     },
     [isPlaying, crossfadeSeconds, startTrackAudio]
   );
@@ -2371,7 +2447,7 @@ export default function App() {
   const playFromContext = useCallback(
     (track: Track) => {
       setQueueIds((prev) => prev.filter((id) => id !== track.id));
-      startTrackAudio(track, isPlaying && crossfadeSeconds > 0);
+      startTrackAudio(track, isPlaying && crossfadeSeconds > 0, 'push');
     },
     [isPlaying, crossfadeSeconds, startTrackAudio]
   );
@@ -2381,7 +2457,7 @@ export default function App() {
       setAutoplayIds((prev) => prev.filter((id) => id !== track.id));
       setContextQueueIds([]);
       setContextLabel(null);
-      startTrackAudio(track, isPlaying && crossfadeSeconds > 0);
+      startTrackAudio(track, isPlaying && crossfadeSeconds > 0, 'push');
     },
     [isPlaying, crossfadeSeconds, startTrackAudio]
   );
@@ -2392,6 +2468,9 @@ export default function App() {
       setIsPlaying(false);
       audioEngine.pause();
     } else {
+      if (playbackHistoryRef.current.items.length === 0) {
+        playbackHistoryRef.current = { items: [currentTrack], index: 0 };
+      }
       setIsPlaying(true);
       if (currentTrack.source !== 'youtube') {
         audioEngine.resume(
@@ -2419,31 +2498,47 @@ export default function App() {
       return;
     }
 
-    let prevTrack: Track | undefined;
+    // Only step backward inside a list when the user is playing inside a playlist/collection
     if (contextQueueTracks.length > 1) {
       const idx = contextQueueTracks.findIndex((t) => t.id === currentTrack.id);
       if (idx >= 0) {
         const prevIdx = idx > 0 ? idx - 1 : contextQueueTracks.length - 1;
-        prevTrack = contextQueueTracks[prevIdx];
+        const prevPlaylistTrack = contextQueueTracks[prevIdx];
+        if (prevPlaylistTrack) {
+          startTrackAudio(prevPlaylistTrack, crossfadeSeconds > 0, 'navigate');
+          return;
+        }
       }
     }
-    if (!prevTrack) {
-      const prevRecentId = recentIds.find((id) => id !== currentTrack.id);
-      if (prevRecentId) {
-        prevTrack = tracks.find((t) => t.id === prevRecentId);
+
+    // Otherwise, step back to the actual previously played song in sequential playback history
+    const hist = playbackHistoryRef.current;
+    if (hist.index > 0) {
+      const prevIdx = hist.index - 1;
+      const prevHistTrack = hist.items[prevIdx];
+      if (prevHistTrack) {
+        playbackHistoryRef.current = { items: hist.items, index: prevIdx };
+        startTrackAudio(prevHistTrack, crossfadeSeconds > 0, 'navigate');
+        return;
       }
     }
-    if (!prevTrack) {
-      setCurrentTime(0);
-      if (currentTrack.source === 'youtube') {
-        setSeekTarget({ time: 0, nonce: Date.now() });
-      } else {
-        audioEngine.seek(currentTrack, 0);
-      }
+
+    // Cold-start fallback if history only contains the current session track
+    const prevRecentId = recentIds.find((id) => id !== currentTrack.id);
+    const fallbackRecent = prevRecentId ? tracks.find((t) => t.id === prevRecentId) : undefined;
+    if (fallbackRecent) {
+      const currentItems = hist.items.length > 0 ? hist.items : [currentTrack];
+      playbackHistoryRef.current = { items: [fallbackRecent, ...currentItems], index: 0 };
+      startTrackAudio(fallbackRecent, crossfadeSeconds > 0, 'navigate');
       return;
     }
 
-    startTrackAudio(prevTrack, crossfadeSeconds > 0);
+    setCurrentTime(0);
+    if (currentTrack.source === 'youtube') {
+      setSeekTarget({ time: 0, nonce: Date.now() });
+    } else {
+      audioEngine.seek(currentTrack, 0);
+    }
   }, [
     currentTrack,
     currentTime,
@@ -3394,10 +3489,14 @@ export default function App() {
                         <button
                           type="button"
                           disabled={homeDisplayTracks.length === 0}
-                          onClick={() =>
-                            homeDisplayTracks[0] &&
-                            playTrack(homeDisplayTracks[0], homeDisplayTracks, 'Speed dial')
-                          }
+                          onClick={() => {
+                            if (homeDisplayTracks.length === 0) return;
+                            const [first, ...rest] = homeDisplayTracks;
+                            playTrack(first);
+                            if (rest.length > 0) {
+                              setQueueIds(rest.map((t) => t.id));
+                            }
+                          }}
                           className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-black/10 dark:border-white/[0.1] text-xs font-medium text-zinc-800 dark:text-zinc-200 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors whitespace-nowrap"
                         >
                           <Play size={13} fill="currentColor" />
@@ -3424,7 +3523,7 @@ export default function App() {
                             <button
                               key={track.id}
                               type="button"
-                              onClick={() => playTrack(track, homeDisplayTracks, 'Speed dial')}
+                              onClick={() => playTrack(track)}
                               onContextMenu={(e) => {
                                 e.preventDefault();
                                 e.stopPropagation();
@@ -3475,10 +3574,14 @@ export default function App() {
                       <button
                         type="button"
                         disabled={homeDisplayTracks.length === 0}
-                        onClick={() =>
-                          homeDisplayTracks[0] &&
-                          playTrack(homeDisplayTracks[0], homeDisplayTracks, 'Quick picks')
-                        }
+                        onClick={() => {
+                          if (homeDisplayTracks.length === 0) return;
+                          const [first, ...rest] = homeDisplayTracks;
+                          playTrack(first);
+                          if (rest.length > 0) {
+                            setQueueIds(rest.map((t) => t.id));
+                          }
+                        }}
                         className="text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white px-3 py-1.5 rounded-lg border border-black/10 dark:border-white/[0.1] hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors whitespace-nowrap"
                       >
                         Play all
@@ -3494,7 +3597,7 @@ export default function App() {
                           isPlaying={isPlaying}
                           isLiked={likedIds.includes(track.id)}
                           tasteFeedback={tasteFeedback[track.id]?.feedback}
-                          onPlayToggle={(t) => playTrack(t, homeDisplayTracks, 'Quick picks')}
+                          onPlayToggle={(t) => playTrack(t)}
                           onToggleLike={toggleLike}
                           onOpenContextMenu={openTrackContextMenu}
                         />
@@ -3776,7 +3879,7 @@ export default function App() {
                             return (
                               <tr
                                 key={track.id}
-                                onClick={() => playTrack(track, homeDisplayTracks, 'Top songs')}
+                                onClick={() => playTrack(track)}
                                 onContextMenu={(e) => {
                                   e.preventDefault();
                                   e.stopPropagation();
@@ -4307,7 +4410,7 @@ export default function App() {
                             isPlaying={isPlaying}
                             isLiked={likedIds.includes(track.id)}
                             tasteFeedback={tasteFeedback[track.id]?.feedback}
-                            onPlayToggle={(t) => playTrack(t, recentTracks, 'Recently Played')}
+                            onPlayToggle={(t) => playTrack(t)}
                             onToggleLike={toggleLike}
                             onOpenContextMenu={openTrackContextMenu}
                           />
