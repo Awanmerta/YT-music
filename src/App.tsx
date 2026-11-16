@@ -1657,6 +1657,16 @@ export default function App() {
     }
   }, []);
 
+  const clientGithubTokenRef = useRef<string>('');
+  useEffect(() => {
+    try {
+      const saved = sessionStorage.getItem('ytm_win11_gh_token') || '';
+      if (saved) clientGithubTokenRef.current = saved;
+    } catch {
+      // ignore
+    }
+  }, []);
+
   const checkForUpdates = useCallback(
     async (overrideSourceUrl?: string, explicitConfig?: UpdaterConfigResponse | null) => {
       const activeConfig = explicitConfig ?? updaterConfig;
@@ -1717,18 +1727,54 @@ export default function App() {
           return data;
         }
 
-        // Fallback when backend /api/app-update/check returned HTML (static preview or older local backend)
+        // Fallback when backend /api/app-update/check returned HTML (static preview or stale port-3000 process)
         const gh = targetSource ? parseGitHubSource(targetSource) : null;
         if (gh) {
-          const branch = gh.branch || 'HEAD';
-          const ghRes = await fetch(
+          const ghHeaders: Record<string, string> = {
+            Accept: 'application/vnd.github+json',
+          };
+          const localToken = clientGithubTokenRef.current;
+          if (localToken) {
+            ghHeaders.Authorization = `Bearer ${localToken}`;
+          }
+
+          let branch = gh.branch || 'HEAD';
+          let ghRes = await fetch(
             `https://api.github.com/repos/${encodeURIComponent(gh.owner)}/${encodeURIComponent(gh.repo)}/commits/${encodeURIComponent(branch)}`,
-            { headers: { Accept: 'application/vnd.github+json' } }
+            { headers: ghHeaders }
           );
+
+          if ((ghRes.status === 404 || ghRes.status === 422) && !gh.branch) {
+            const repoRes = await fetch(
+              `https://api.github.com/repos/${encodeURIComponent(gh.owner)}/${encodeURIComponent(gh.repo)}`,
+              { headers: ghHeaders }
+            );
+            if (repoRes.ok) {
+              const repoJson = (await repoRes.json()) as { default_branch?: string };
+              if (repoJson.default_branch) {
+                branch = repoJson.default_branch;
+                ghRes = await fetch(
+                  `https://api.github.com/repos/${encodeURIComponent(gh.owner)}/${encodeURIComponent(gh.repo)}/commits/${encodeURIComponent(branch)}`,
+                  { headers: ghHeaders }
+                );
+              }
+              if (ghRes.status === 404 || ghRes.status === 409) {
+                const emptyRes: UpdateCheckResult = {
+                  status: 'error',
+                  error: `Repository "${gh.owner}/${gh.repo}" has no commits on "${branch}" yet — push your files to GitHub first.`,
+                };
+                setUpdateCheckResult(emptyRes);
+                return emptyRes;
+              }
+            }
+          }
+
           if (!ghRes.ok) {
             const errRes: UpdateCheckResult = {
               status: 'error',
-              error: `GitHub returned HTTP ${ghRes.status}. Check repo visibility or add a token on your desktop installation.`,
+              error: localToken
+                ? `GitHub returned HTTP ${ghRes.status}. Verify your token has "Contents: Read-only" access to "${gh.owner}/${gh.repo}" (Fine-grained tokens must select this repo under Repository access).`
+                : `GitHub returned HTTP ${ghRes.status}. If "${gh.owner}/${gh.repo}" is private, paste a Personal Access Token (Contents: Read-only) below and click Save.`,
             };
             setUpdateCheckResult(errRes);
             return errRes;
@@ -1858,7 +1904,10 @@ export default function App() {
         });
         showToast('Update installed — restart to apply');
       } else {
-        showToast(data?.error || 'Update failed');
+        showToast(
+          data?.error ||
+            'Your background port-3000 server needs a full restart before it can patch files. Close any running Node/YT Music process and reopen the app.'
+        );
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Update failed');
@@ -1876,6 +1925,22 @@ export default function App() {
       clearToken?: boolean;
     }) => {
       const cleanSource = next.sourceUrl.trim().replace(/\/+$/, '');
+      if (next.clearToken) {
+        clientGithubTokenRef.current = '';
+        try {
+          sessionStorage.removeItem('ytm_win11_gh_token');
+        } catch {
+          // ignore
+        }
+      } else if (next.githubToken?.trim()) {
+        clientGithubTokenRef.current = next.githubToken.trim();
+        try {
+          sessionStorage.setItem('ytm_win11_gh_token', next.githubToken.trim());
+        } catch {
+          // ignore
+        }
+      }
+
       try {
         localStorage.setItem(
           'ytm_win11_updater_config',
@@ -1892,7 +1957,9 @@ export default function App() {
       const localInfo = updaterConfig?.local ?? readFallbackBuildInfo();
       setUpdaterConfig((prev) => ({
         sourceUrl: cleanSource,
-        hasGithubToken: next.clearToken ? false : Boolean(next.githubToken || prev?.hasGithubToken),
+        hasGithubToken: next.clearToken
+          ? false
+          : Boolean(next.githubToken || clientGithubTokenRef.current || prev?.hasGithubToken),
         autoCheck: next.autoCheck,
         autoInstall: next.autoInstall,
         installedHash: prev?.installedHash || localInfo.buildHash,
@@ -1959,7 +2026,10 @@ export default function App() {
           });
           showToast(`Patched ${data.filesWritten ?? 0} files — restart to apply`);
         } else {
-          showToast(data?.error || 'Failed to apply .zip update');
+          showToast(
+            data?.error ||
+              'Failed to apply .zip update — close any older Node/YT Music process on port 3000 and relaunch.'
+          );
         }
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Failed to apply .zip update');
@@ -1999,22 +2069,24 @@ export default function App() {
       } catch {
         // ignore
       }
+      const isLocal =
+        typeof window !== 'undefined' &&
+        (window.location.hostname === 'localhost' ||
+          window.location.hostname === '127.0.0.1');
       return {
         sourceUrl: stored.sourceUrl || '',
-        hasGithubToken: false,
+        hasGithubToken: Boolean(clientGithubTokenRef.current),
         autoCheck: stored.autoCheck ?? true,
         autoInstall: stored.autoInstall ?? false,
         installedHash: localInfo.buildHash,
         lastCheckedAt: null,
         local: localInfo,
-        isLocalhost:
-          typeof window !== 'undefined' &&
-          (window.location.hostname === 'localhost' ||
-            window.location.hostname === '127.0.0.1'),
+        isLocalhost: isLocal,
         isHostedPreview:
           typeof window !== 'undefined' &&
           window.location.hostname !== 'localhost' &&
           window.location.hostname !== '127.0.0.1',
+        backendNeedsRestart: isLocal,
       };
     };
 

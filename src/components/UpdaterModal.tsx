@@ -32,6 +32,7 @@ export interface UpdaterConfigResponse {
   local: BuildManifestInfo;
   isLocalhost: boolean;
   isHostedPreview: boolean;
+  backendNeedsRestart?: boolean;
 }
 
 export interface UpdateCheckResult {
@@ -182,7 +183,17 @@ export function UpdaterModal({
           </button>
         </div>
 
-        {/* Hosted Web Preview Notice */}
+        {/* Hosted Web Preview / Stale Local Backend Notice */}
+        {config?.backendNeedsRestart && (
+          <div className="rounded-lg border border-rose-500/35 bg-rose-500/10 p-3 text-xs text-rose-700 dark:text-rose-200 space-y-1">
+            <p className="font-semibold">
+              Older background server detected on port 3000
+            </p>
+            <p className="text-[11px] opacity-90">
+              GitHub checks work now, but to install updates in-place, close YT Music and any background Node/cmd window (or end Node.js in Task Manager), then reopen the app so the updated server starts.
+            </p>
+          </div>
+        )}
         {!canSelfUpdate && (
           <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-200 space-y-2">
             <p className="font-medium">

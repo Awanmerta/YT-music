@@ -2145,15 +2145,49 @@ app.get('/api/app-update/check', async (req, res) => {
       };
       if (cfg.githubToken) headers.Authorization = `Bearer ${cfg.githubToken}`;
 
-      const branch = gh.branch || 'HEAD';
-      const commitRes = await fetch(
+      let branch = gh.branch || 'HEAD';
+      let commitRes = await fetch(
         `https://api.github.com/repos/${encodeURIComponent(gh.owner)}/${encodeURIComponent(gh.repo)}/commits/${encodeURIComponent(branch)}`,
         { headers }
       );
+      if ((commitRes.status === 404 || commitRes.status === 422) && !gh.branch) {
+        const repoRes = await fetch(
+          `https://api.github.com/repos/${encodeURIComponent(gh.owner)}/${encodeURIComponent(gh.repo)}`,
+          { headers }
+        );
+        if (repoRes.ok) {
+          const repoJson = (await repoRes.json()) as { default_branch?: string; size?: number };
+          if (repoJson.default_branch) {
+            branch = repoJson.default_branch;
+            commitRes = await fetch(
+              `https://api.github.com/repos/${encodeURIComponent(gh.owner)}/${encodeURIComponent(gh.repo)}/commits/${encodeURIComponent(branch)}`,
+              { headers }
+            );
+          }
+          if (commitRes.status === 404 || commitRes.status === 409) {
+            return res.json({
+              status: 'error',
+              error: `Repository "${gh.owner}/${gh.repo}" has no commits on branch "${branch}" yet. Push your project files to GitHub first.`,
+              local,
+              installedHash,
+            });
+          }
+        }
+      }
       if (commitRes.status === 401 || commitRes.status === 403 || commitRes.status === 404) {
         return res.json({
           status: 'error',
-          error: `GitHub returned HTTP ${commitRes.status}. Add a Personal Access Token if this repo is private.`,
+          error: cfg.githubToken
+            ? `GitHub returned HTTP ${commitRes.status}. Verify your token has "Contents: Read-only" permission on "${gh.owner}/${gh.repo}" (Fine-grained tokens must explicitly include this repo under Repository access).`
+            : `GitHub returned HTTP ${commitRes.status}. Add a Personal Access Token if this repo is private.`,
+          local,
+          installedHash,
+        });
+      }
+      if (!commitRes.ok) {
+        return res.json({
+          status: 'error',
+          error: `GitHub returned HTTP ${commitRes.status}.`,
           local,
           installedHash,
         });
