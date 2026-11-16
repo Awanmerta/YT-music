@@ -1046,9 +1046,7 @@ function collectCoreProjectEntries(): Array<{ name: string; data: Buffer }> {
   return entries;
 }
 
-const DEFAULT_UPDATE_SOURCE_URL =
-  process.env.YTM_UPDATE_SOURCE_URL ||
-  'https://github.com/Awaaninajaawang/YT-music';
+const LOCKED_UPDATE_SOURCE_URL = 'https://github.com/Awaaninajaawang/YT-music';
 const UPDATER_CONFIG_PATH = path.join(__dirname, '.ytm-updater.json');
 
 interface UpdaterConfig {
@@ -1120,7 +1118,7 @@ function computeLocalBuildManifest(forceRefresh = false): BuildManifest {
 function loadUpdaterConfig(): UpdaterConfig {
   const envToken = (process.env.YTM_GITHUB_TOKEN || process.env.GITHUB_TOKEN || '').trim() || undefined;
   const defaults: UpdaterConfig = {
-    sourceUrl: DEFAULT_UPDATE_SOURCE_URL,
+    sourceUrl: LOCKED_UPDATE_SOURCE_URL,
     githubToken: envToken,
     autoCheck: true,
     autoInstall: false,
@@ -1129,10 +1127,7 @@ function loadUpdaterConfig(): UpdaterConfig {
     if (fs.existsSync(UPDATER_CONFIG_PATH)) {
       const parsed = JSON.parse(fs.readFileSync(UPDATER_CONFIG_PATH, 'utf8')) as Partial<UpdaterConfig>;
       return {
-        sourceUrl:
-          typeof parsed.sourceUrl === 'string' && parsed.sourceUrl.trim()
-            ? parsed.sourceUrl.trim().replace(/\/+$/, '')
-            : defaults.sourceUrl,
+        sourceUrl: LOCKED_UPDATE_SOURCE_URL,
         githubToken:
           typeof parsed.githubToken === 'string' && parsed.githubToken.trim()
             ? parsed.githubToken.trim()
@@ -1151,7 +1146,11 @@ function loadUpdaterConfig(): UpdaterConfig {
 
 function saveUpdaterConfig(next: UpdaterConfig) {
   try {
-    fs.writeFileSync(UPDATER_CONFIG_PATH, JSON.stringify(next, null, 2), 'utf8');
+    fs.writeFileSync(
+      UPDATER_CONFIG_PATH,
+      JSON.stringify({ ...next, sourceUrl: LOCKED_UPDATE_SOURCE_URL }, null, 2),
+      'utf8'
+    );
   } catch {
     // ignore write failures
   }
@@ -1161,7 +1160,7 @@ app.get('/api/download-project', (_req, res) => {
   try {
     const entries = collectCoreProjectEntries();
     const manifest = computeLocalBuildManifest();
-    const seedSourceUrl = DEFAULT_UPDATE_SOURCE_URL;
+    const seedSourceUrl = LOCKED_UPDATE_SOURCE_URL;
 
     entries.push({
       name: 'yt-music-windows11/.npmrc',
@@ -2070,7 +2069,8 @@ app.get('/api/app-update/config', (req, res) => {
   const cfg = loadUpdaterConfig();
   const local = computeLocalBuildManifest();
   res.json({
-    sourceUrl: cfg.sourceUrl,
+    sourceUrl: LOCKED_UPDATE_SOURCE_URL,
+    sourceLocked: true,
     hasGithubToken: Boolean(cfg.githubToken),
     autoCheck: cfg.autoCheck,
     autoInstall: cfg.autoInstall,
@@ -2082,27 +2082,15 @@ app.get('/api/app-update/config', (req, res) => {
   });
 });
 
-function normalizeUpdateSourceUrl(rawUrl: string): string {
-  let clean = rawUrl.trim().replace(/\/+$/, '');
-  if (/^http:\/\/[^/]+\.run\.app(?:\/|$)/i.test(clean)) {
-    clean = clean.replace(/^http:\/\//i, 'https://');
-  }
-  return clean;
-}
-
 app.post('/api/app-update/config', (req, res) => {
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Partial<UpdaterConfig> & {
     clearToken?: boolean;
   };
   const current = loadUpdaterConfig();
-  const nextSource =
-    typeof body.sourceUrl === 'string' && body.sourceUrl.trim()
-      ? normalizeUpdateSourceUrl(body.sourceUrl)
-      : current.sourceUrl;
 
   const next: UpdaterConfig = {
     ...current,
-    sourceUrl: nextSource,
+    sourceUrl: LOCKED_UPDATE_SOURCE_URL,
     autoCheck: typeof body.autoCheck === 'boolean' ? body.autoCheck : current.autoCheck,
     autoInstall: typeof body.autoInstall === 'boolean' ? body.autoInstall : current.autoInstall,
     githubToken: body.clearToken
@@ -2114,19 +2102,17 @@ app.post('/api/app-update/config', (req, res) => {
   saveUpdaterConfig(next);
   res.json({
     ok: true,
-    sourceUrl: next.sourceUrl,
+    sourceUrl: LOCKED_UPDATE_SOURCE_URL,
+    sourceLocked: true,
     hasGithubToken: Boolean(next.githubToken),
     autoCheck: next.autoCheck,
     autoInstall: next.autoInstall,
   });
 });
 
-app.get('/api/app-update/check', async (req, res) => {
+app.get('/api/app-update/check', async (_req, res) => {
   const cfg = loadUpdaterConfig();
-  const sourceUrl =
-    typeof req.query.sourceUrl === 'string' && req.query.sourceUrl.trim()
-      ? normalizeUpdateSourceUrl(req.query.sourceUrl)
-      : normalizeUpdateSourceUrl(cfg.sourceUrl);
+  const sourceUrl = LOCKED_UPDATE_SOURCE_URL;
   const local = computeLocalBuildManifest();
   const installedHash = cfg.installedHash || local.buildHash;
 
@@ -2268,11 +2254,7 @@ app.post('/api/app-update/install', async (req, res) => {
     });
   }
   const cfg = loadUpdaterConfig();
-  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as { sourceUrl?: string };
-  const sourceUrl =
-    typeof body.sourceUrl === 'string' && body.sourceUrl.trim()
-      ? normalizeUpdateSourceUrl(body.sourceUrl)
-      : normalizeUpdateSourceUrl(cfg.sourceUrl);
+  const sourceUrl = LOCKED_UPDATE_SOURCE_URL;
 
   const gh = parseGitHubRepoUrl(sourceUrl);
   try {

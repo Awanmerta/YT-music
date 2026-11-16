@@ -6,6 +6,7 @@ import {
   FileArchive,
   KeyRound,
   Loader2,
+  Lock,
   RefreshCw,
   RotateCw,
   ShieldAlert,
@@ -13,6 +14,8 @@ import {
   X,
 } from 'lucide-react';
 import { downloadProjectZip } from '../utils/downloadZip';
+
+export const LOCKED_UPDATE_SOURCE_URL = 'https://github.com/Awaaninajaawang/YT-music';
 
 export interface BuildManifestInfo {
   version: string;
@@ -84,9 +87,6 @@ export function UpdaterModal({
   onApplyLocalZip,
   onRestartApp,
 }: UpdaterModalProps) {
-  const [sourceInput, setSourceInput] = useState(
-    config?.sourceUrl || 'https://github.com/Awaaninajaawang/YT-music'
-  );
   const [tokenInput, setTokenInput] = useState('');
   const [showTokenField, setShowTokenField] = useState(false);
   const [autoCheck, setAutoCheck] = useState(config?.autoCheck ?? true);
@@ -98,7 +98,6 @@ export function UpdaterModal({
 
   useEffect(() => {
     if (!config) return;
-    setSourceInput(config.sourceUrl);
     setAutoCheck(config.autoCheck);
     setAutoInstall(config.autoInstall);
   }, [config]);
@@ -112,25 +111,25 @@ export function UpdaterModal({
     return () => window.removeEventListener('keydown', onKey);
   }, [open, onClose]);
 
-  const handleSaveSettings = useCallback(async () => {
-    if (!sourceInput.trim()) return;
+  const handleSaveToken = useCallback(async () => {
+    if (!tokenInput.trim()) return;
     setSavingConfig(true);
     setSaveError(null);
     try {
       await onSaveConfig({
-        sourceUrl: sourceInput.trim(),
+        sourceUrl: LOCKED_UPDATE_SOURCE_URL,
         autoCheck,
         autoInstall,
-        ...(tokenInput.trim() ? { githubToken: tokenInput.trim() } : {}),
+        githubToken: tokenInput.trim(),
       });
       setTokenInput('');
-      await onRefreshCheck(sourceInput.trim());
+      await onRefreshCheck(LOCKED_UPDATE_SOURCE_URL);
     } catch (err) {
-      setSaveError(err instanceof Error ? err.message : 'Failed to save update source');
+      setSaveError(err instanceof Error ? err.message : 'Failed to save GitHub token');
     } finally {
       setSavingConfig(false);
     }
-  }, [sourceInput, autoCheck, autoInstall, tokenInput, onSaveConfig, onRefreshCheck]);
+  }, [autoCheck, autoInstall, tokenInput, onSaveConfig, onRefreshCheck]);
 
   if (!open) return null;
 
@@ -147,7 +146,6 @@ export function UpdaterModal({
   const localFileCount =
     config?.local?.fileCount ||
     (typeof __APP_FILE_COUNT__ !== 'undefined' ? __APP_FILE_COUNT__ : 0);
-  const isGitHubUrl = /github\.com|^[\w.-]+\/[\w.-]+/i.test(sourceInput.trim());
 
   return (
     <div
@@ -333,46 +331,31 @@ export function UpdaterModal({
           ) : null}
         </div>
 
-        {/* Update Source URL + GitHub Support */}
+        {/* Locked Update Source Repository + GitHub Token */}
         <div className="space-y-2">
           <div className="flex items-center justify-between">
-            <label className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
-              Update Source URL (App Host or GitHub Repo)
-            </label>
+            <span className="text-xs font-semibold text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5">
+              <Lock size={12} className="text-zinc-400" />
+              <span>Update Repository (Locked)</span>
+            </span>
             <button
               type="button"
               onClick={() => setShowTokenField((v) => !v)}
               className="text-[11px] font-medium text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
             >
-              {showTokenField ? 'Hide token' : isGitHubUrl ? 'Private repo token' : 'GitHub token'}
+              {showTokenField ? 'Hide token' : config?.hasGithubToken ? 'Manage token' : 'Private repo token'}
             </button>
           </div>
-          <div className="flex items-center gap-2">
-            <input
-              type="text"
-              value={sourceInput}
-              onChange={(e) => {
-                setSourceInput(e.target.value);
-                if (saveError) setSaveError(null);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && sourceInput.trim() && !savingConfig) {
-                  e.preventDefault();
-                  void handleSaveSettings();
-                }
-              }}
-              placeholder="https://... or owner/repo"
-              aria-label="Update source URL"
-              className="flex-1 min-w-0 h-9 px-3 rounded-lg border border-black/10 dark:border-white/15 bg-zinc-50 dark:bg-[#161619] text-xs font-mono text-zinc-800 dark:text-zinc-200 focus:outline-none focus:border-rose-500"
-            />
-            <button
-              type="button"
-              disabled={savingConfig || !sourceInput.trim()}
-              onClick={() => void handleSaveSettings()}
-              className="h-9 px-3.5 rounded-lg bg-zinc-900 dark:bg-white text-white dark:text-zinc-950 hover:opacity-90 disabled:opacity-50 text-xs font-semibold shrink-0"
-            >
-              {savingConfig ? 'Saving...' : 'Save'}
-            </button>
+          <div
+            className="flex items-center justify-between gap-2 h-9 px-3 rounded-lg border border-black/10 dark:border-white/10 bg-zinc-100/70 dark:bg-[#161619] text-xs font-mono text-zinc-600 dark:text-zinc-300 select-all"
+            aria-label="Locked update repository"
+            title="Update repository is permanently locked"
+          >
+            <span className="truncate">{LOCKED_UPDATE_SOURCE_URL}</span>
+            <span className="inline-flex items-center gap-1 text-[10px] font-sans font-semibold text-zinc-500 dark:text-zinc-400 shrink-0">
+              <Lock size={11} />
+              <span>Locked</span>
+            </span>
           </div>
           {saveError && (
             <p className="text-[11px] text-rose-500 dark:text-rose-400">{saveError}</p>
@@ -383,21 +366,38 @@ export function UpdaterModal({
               <input
                 type="password"
                 value={tokenInput}
-                onChange={(e) => setTokenInput(e.target.value)}
+                onChange={(e) => {
+                  setTokenInput(e.target.value);
+                  if (saveError) setSaveError(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && tokenInput.trim() && !savingConfig) {
+                    e.preventDefault();
+                    void handleSaveToken();
+                  }
+                }}
                 placeholder={
                   config?.hasGithubToken
                     ? 'Token saved (enter new token to replace)'
-                    : 'Optional GitHub Personal Access Token (private repos)'
+                    : 'GitHub Personal Access Token (private repo)'
                 }
                 aria-label="GitHub access token"
                 className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-black/10 dark:border-white/15 bg-zinc-50 dark:bg-[#161619] text-xs text-zinc-800 dark:text-zinc-200 focus:outline-none focus:border-rose-500"
               />
+              <button
+                type="button"
+                disabled={savingConfig || !tokenInput.trim()}
+                onClick={() => void handleSaveToken()}
+                className="h-8 px-3 rounded-lg bg-zinc-900 dark:bg-white text-white dark:text-zinc-950 hover:opacity-90 disabled:opacity-50 text-xs font-semibold shrink-0"
+              >
+                {savingConfig ? 'Saving...' : 'Save'}
+              </button>
               {config?.hasGithubToken && (
                 <button
                   type="button"
                   onClick={() =>
                     void onSaveConfig({
-                      sourceUrl: sourceInput.trim(),
+                      sourceUrl: LOCKED_UPDATE_SOURCE_URL,
                       autoCheck,
                       autoInstall,
                       clearToken: true,
@@ -419,7 +419,11 @@ export function UpdaterModal({
             onClick={() => {
               const next = !autoCheck;
               setAutoCheck(next);
-              void onSaveConfig({ sourceUrl: sourceInput.trim(), autoCheck: next, autoInstall });
+              void onSaveConfig({
+                sourceUrl: LOCKED_UPDATE_SOURCE_URL,
+                autoCheck: next,
+                autoInstall,
+              });
             }}
             className={`flex items-center justify-between px-3 py-2 rounded-lg border text-xs font-medium transition-colors ${
               autoCheck
@@ -437,7 +441,11 @@ export function UpdaterModal({
             onClick={() => {
               const next = !autoInstall;
               setAutoInstall(next);
-              void onSaveConfig({ sourceUrl: sourceInput.trim(), autoCheck, autoInstall: next });
+              void onSaveConfig({
+                sourceUrl: LOCKED_UPDATE_SOURCE_URL,
+                autoCheck,
+                autoInstall: next,
+              });
             }}
             className={`flex items-center justify-between px-3 py-2 rounded-lg border text-xs font-medium transition-colors disabled:opacity-50 ${
               autoInstall

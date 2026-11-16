@@ -1668,27 +1668,14 @@ export default function App() {
   }, []);
 
   const checkForUpdates = useCallback(
-    async (overrideSourceUrl?: string, explicitConfig?: UpdaterConfigResponse | null) => {
+    async (_overrideSourceUrl?: string, explicitConfig?: UpdaterConfigResponse | null) => {
       const activeConfig = explicitConfig ?? updaterConfig;
-      let savedLocalSource = '';
-      try {
-        const raw = localStorage.getItem('ytm_win11_updater_config');
-        if (raw) savedLocalSource = String(JSON.parse(raw)?.sourceUrl || '');
-      } catch {
-        // ignore
-      }
-      const targetSource = (
-        overrideSourceUrl ??
-        activeConfig?.sourceUrl ??
-        savedLocalSource ??
-        ''
-      ).trim();
+      const targetSource = 'https://github.com/Awaaninajaawang/YT-music';
       const fallbackLocal = activeConfig?.local ?? readFallbackBuildInfo();
 
       setUpdateCheckResult((prev) => ({ ...prev, status: 'checking', error: undefined }));
       try {
-        const query = targetSource ? `?sourceUrl=${encodeURIComponent(targetSource)}` : '';
-        const res = await fetch(`/api/app-update/check${query}`);
+        const res = await fetch(`/api/app-update/check?sourceUrl=${encodeURIComponent(targetSource)}`);
         const data = res.ok ? await safeParseJsonResponse<UpdateCheckResult>(res) : null;
 
         if (data) {
@@ -1861,7 +1848,7 @@ export default function App() {
   );
 
   const handleInstallUpdate = useCallback(async () => {
-    const sourceUrl = updaterConfig?.sourceUrl || '';
+    const sourceUrl = 'https://github.com/Awaaninajaawang/YT-music';
     const remoteHash = updateCheckResult.remote?.buildHash;
     setIsInstallingUpdate(true);
     try {
@@ -1924,7 +1911,7 @@ export default function App() {
       githubToken?: string;
       clearToken?: boolean;
     }) => {
-      const cleanSource = next.sourceUrl.trim().replace(/\/+$/, '');
+      const cleanSource = 'https://github.com/Awaaninajaawang/YT-music';
       if (next.clearToken) {
         clientGithubTokenRef.current = '';
         try {
@@ -1997,11 +1984,11 @@ export default function App() {
   );
 
   const handleAuthUpdateSource = useCallback(async () => {
-    const sourceUrl = updateCheckResult.authUrl || updaterConfig?.sourceUrl || '';
-    if (!sourceUrl || !window.ytmDesktop?.openUpdateAuth) return;
+    const sourceUrl = 'https://github.com/Awaaninajaawang/YT-music';
+    if (!window.ytmDesktop?.openUpdateAuth) return;
     await window.ytmDesktop.openUpdateAuth(sourceUrl);
     await checkForUpdates(sourceUrl);
-  }, [updateCheckResult.authUrl, updaterConfig, checkForUpdates]);
+  }, [checkForUpdates]);
 
   const handleApplyLocalZip = useCallback(
     async (file: File) => {
@@ -2103,7 +2090,7 @@ export default function App() {
         (window.location.hostname === 'localhost' ||
           window.location.hostname === '127.0.0.1');
       return {
-        sourceUrl: stored.sourceUrl || 'https://github.com/Awaaninajaawang/YT-music',
+        sourceUrl: 'https://github.com/Awaaninajaawang/YT-music',
         hasGithubToken: Boolean(clientGithubTokenRef.current),
         autoCheck: stored.autoCheck ?? true,
         autoInstall: stored.autoInstall ?? false,
