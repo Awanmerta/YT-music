@@ -2103,7 +2103,7 @@ export default function App() {
         (window.location.hostname === 'localhost' ||
           window.location.hostname === '127.0.0.1');
       return {
-        sourceUrl: stored.sourceUrl || '',
+        sourceUrl: stored.sourceUrl || 'https://github.com/Awaaninajaawang/YT-music',
         hasGithubToken: Boolean(clientGithubTokenRef.current),
         autoCheck: stored.autoCheck ?? true,
         autoInstall: stored.autoInstall ?? false,

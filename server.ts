@@ -1047,7 +1047,8 @@ function collectCoreProjectEntries(): Array<{ name: string; data: Buffer }> {
 }
 
 const DEFAULT_UPDATE_SOURCE_URL =
-  'https://ais-pre-5hyjkyhiiwwmgonb7m3p52-885609705923.asia-east1.run.app';
+  process.env.YTM_UPDATE_SOURCE_URL ||
+  'https://github.com/Awaaninajaawang/YT-music';
 const UPDATER_CONFIG_PATH = path.join(__dirname, '.ytm-updater.json');
 
 interface UpdaterConfig {
@@ -1117,8 +1118,10 @@ function computeLocalBuildManifest(forceRefresh = false): BuildManifest {
 }
 
 function loadUpdaterConfig(): UpdaterConfig {
+  const envToken = (process.env.YTM_GITHUB_TOKEN || process.env.GITHUB_TOKEN || '').trim() || undefined;
   const defaults: UpdaterConfig = {
     sourceUrl: DEFAULT_UPDATE_SOURCE_URL,
+    githubToken: envToken,
     autoCheck: true,
     autoInstall: false,
   };
@@ -1130,7 +1133,10 @@ function loadUpdaterConfig(): UpdaterConfig {
           typeof parsed.sourceUrl === 'string' && parsed.sourceUrl.trim()
             ? parsed.sourceUrl.trim().replace(/\/+$/, '')
             : defaults.sourceUrl,
-        githubToken: typeof parsed.githubToken === 'string' ? parsed.githubToken : undefined,
+        githubToken:
+          typeof parsed.githubToken === 'string' && parsed.githubToken.trim()
+            ? parsed.githubToken.trim()
+            : envToken,
         autoCheck: typeof parsed.autoCheck === 'boolean' ? parsed.autoCheck : true,
         autoInstall: typeof parsed.autoInstall === 'boolean' ? parsed.autoInstall : false,
         installedHash: typeof parsed.installedHash === 'string' ? parsed.installedHash : undefined,
@@ -1151,31 +1157,11 @@ function saveUpdaterConfig(next: UpdaterConfig) {
   }
 }
 
-function resolveRequestOrigin(req: express.Request): string {
-  const originHeader = req.get('origin');
-  if (originHeader && /^https?:\/\//i.test(originHeader)) {
-    try {
-      const u = new URL(originHeader);
-      if (u.hostname !== 'localhost' && u.hostname !== '127.0.0.1') {
-        return u.origin;
-      }
-    } catch {
-      // ignore
-    }
-  }
-  const host = req.get('x-forwarded-host') || req.get('host') || '';
-  const proto = req.get('x-forwarded-proto') || req.protocol || 'https';
-  if (host && !host.startsWith('localhost') && !host.startsWith('127.0.0.1')) {
-    return `${proto}://${host}`;
-  }
-  return loadUpdaterConfig().sourceUrl || DEFAULT_UPDATE_SOURCE_URL;
-}
-
-app.get('/api/download-project', (req, res) => {
+app.get('/api/download-project', (_req, res) => {
   try {
     const entries = collectCoreProjectEntries();
     const manifest = computeLocalBuildManifest();
-    const seedSourceUrl = resolveRequestOrigin(req);
+    const seedSourceUrl = DEFAULT_UPDATE_SOURCE_URL;
 
     entries.push({
       name: 'yt-music-windows11/.npmrc',

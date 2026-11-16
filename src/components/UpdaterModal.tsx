@@ -84,7 +84,9 @@ export function UpdaterModal({
   onApplyLocalZip,
   onRestartApp,
 }: UpdaterModalProps) {
-  const [sourceInput, setSourceInput] = useState(config?.sourceUrl || '');
+  const [sourceInput, setSourceInput] = useState(
+    config?.sourceUrl || 'https://github.com/Awaaninajaawang/YT-music'
+  );
   const [tokenInput, setTokenInput] = useState('');
   const [showTokenField, setShowTokenField] = useState(false);
   const [autoCheck, setAutoCheck] = useState(config?.autoCheck ?? true);
