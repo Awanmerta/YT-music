@@ -25,13 +25,25 @@ import {
 } from './components/CorruptionTransitionOverlay';
 import { NewPlaylistModal, ShortcutsModal, WindowsInstallModal } from './components/Dialogs';
 import { DiscordRpcModal, type DiscordRpcStatusInfo } from './components/DiscordRpcModal';
+import {
+  InAppFloatingLyrics,
+  LYRICS_BROADCAST_CHANNEL,
+  type LyricsOverlayAction,
+  type LyricsSyncPayload,
+} from './components/FloatingLyricsWindow';
 import { MiniPlayer } from './components/MiniPlayer';
 import { NowPlayingView } from './components/NowPlayingView';
 import { PlayerBar } from './components/PlayerBar';
 import { Sidebar } from './components/Sidebar';
+import { StreamOverlayModal } from './components/StreamOverlayModal';
 import { TitleBar } from './components/TitleBar';
 import { TrackContextMenu, type TrackContextMenuState } from './components/TrackContextMenu';
 import { TrackRow } from './components/TrackRow';
+import {
+  UpdaterModal,
+  type UpdateCheckResult,
+  type UpdaterConfigResponse,
+} from './components/UpdaterModal';
 import { YouTubePlayerBridge } from './components/YouTubePlayerBridge';
 import {
   DEFAULT_ARTWORKS,
@@ -695,11 +707,34 @@ export default function App() {
   const [nowPlayingTab, setNowPlayingTab] = useState<NowPlayingTab>('up-next');
   const [showVideoStage, setShowVideoStage] = useState(false);
   const [isLoadingTrackMeta, setIsLoadingTrackMeta] = useState(false);
+  const [isLyricsOverlayOpen, setIsLyricsOverlayOpen] = useState(false);
+  const [isLyricsOverlayLocked, setIsLyricsOverlayLocked] = useState(false);
+  const [lyricsOverlayOpacity, setLyricsOverlayOpacity] = useState<number>(() => {
+    try {
+      const raw = localStorage.getItem('ytm_win11_lyrics_opacity');
+      if (raw !== null) {
+        const saved = Number(raw);
+        if (Number.isFinite(saved) && saved >= 0 && saved <= 1) return saved;
+      }
+    } catch {
+      // ignore
+    }
+    return 0.55;
+  });
 
   // Modals & Toast
   const [newPlaylistOpen, setNewPlaylistOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [installModalOpen, setInstallModalOpen] = useState(false);
+  const [streamOverlayOpen, setStreamOverlayOpen] = useState(false);
+  const [updaterOpen, setUpdaterOpen] = useState(false);
+  const [updaterConfig, setUpdaterConfig] = useState<UpdaterConfigResponse | null>(null);
+  const [updateCheckResult, setUpdateCheckResult] = useState<UpdateCheckResult>({ status: 'idle' });
+  const [isInstallingUpdate, setIsInstallingUpdate] = useState(false);
+  const [updateInstallSuccess, setUpdateInstallSuccess] = useState<{
+    filesWritten: number;
+    depsChanged: boolean;
+  } | null>(null);
   const [discordRpcOpen, setDiscordRpcOpen] = useState(false);
   const [discordRpcStatus, setDiscordRpcStatus] = useState<DiscordRpcStatusInfo>({
     enabled: true,
@@ -1428,6 +1463,95 @@ export default function App() {
       .catch(() => {});
   }, [currentTrack, isPlaying, currentTime, trackDuration]);
 
+  // Live Streamlabs / OBS Browser Source state sync
+  const lastStreamSyncRef = useRef<{
+    trackId: string | null;
+    title: string;
+    artwork: string;
+    isPlaying: boolean;
+    accentColor: string;
+    theme: 'dark' | 'light';
+    lyricsCount: number;
+    sentAt: number;
+    timeAtSend: number;
+    duration: number;
+  }>({
+    trackId: null,
+    title: '',
+    artwork: '',
+    isPlaying: false,
+    accentColor: '#e11d48',
+    theme: 'dark' as 'dark' | 'light',
+    lyricsCount: 0,
+    sentAt: 0,
+    timeAtSend: 0,
+    duration: 0,
+  });
+
+  useEffect(() => {
+    const prev = lastStreamSyncRef.current;
+    const nextTrackId = currentTrack?.id ?? null;
+    const nextTitle = currentTrack?.title ?? '';
+    const nextArtwork = currentTrack?.artwork ?? '';
+    const nextLyrics = currentTrack?.lyrics ?? [];
+    const nextDuration = trackDuration || currentTrack?.duration || 0;
+    const trackChanged =
+      prev.trackId !== nextTrackId ||
+      prev.title !== nextTitle ||
+      prev.artwork !== nextArtwork ||
+      prev.lyricsCount !== nextLyrics.length ||
+      Math.abs(prev.duration - nextDuration) > 1;
+    const playStateChanged = prev.isPlaying !== isPlaying;
+    const accentChanged = prev.accentColor !== accentColor;
+    const themeChanged = prev.theme !== theme;
+    const elapsedSinceSend = (Date.now() - prev.sentAt) / 1000;
+    const expectedTime = prev.isPlaying ? prev.timeAtSend + elapsedSinceSend : prev.timeAtSend;
+    const seekJumped = Boolean(currentTrack) && Math.abs(currentTime - expectedTime) > 1.5;
+    const periodicSync = isPlaying && Boolean(currentTrack) && elapsedSinceSend >= 4;
+
+    if (
+      !trackChanged &&
+      !playStateChanged &&
+      !accentChanged &&
+      !themeChanged &&
+      !seekJumped &&
+      !periodicSync
+    ) {
+      return;
+    }
+
+    lastStreamSyncRef.current = {
+      trackId: nextTrackId,
+      title: nextTitle,
+      artwork: nextArtwork,
+      isPlaying,
+      accentColor,
+      theme,
+      lyricsCount: nextLyrics.length,
+      sentAt: Date.now(),
+      timeAtSend: currentTime,
+      duration: nextDuration,
+    };
+
+    void fetch('/api/stream-overlay', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        trackId: nextTrackId,
+        title: nextTitle,
+        artist: currentTrack?.artist ?? '',
+        album: currentTrack?.album ?? '',
+        artwork: nextArtwork,
+        isPlaying,
+        currentTime,
+        duration: nextDuration,
+        accentColor,
+        theme,
+        lyrics: nextLyrics,
+      }),
+    }).catch(() => {});
+  }, [currentTrack, isPlaying, currentTime, trackDuration, accentColor, theme]);
+
   const handleSaveDiscordConfig = useCallback(
     async (enabled: boolean, clientId: string, smallImage: string) => {
       try {
@@ -1479,6 +1603,485 @@ export default function App() {
       // ignore
     }
   }, [showToast]);
+
+  const parseGitHubSource = useCallback((rawUrl: string) => {
+    const trimmed = rawUrl.trim();
+    const shortMatch = trimmed.match(
+      /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)(?:#([A-Za-z0-9_./-]+))?$/
+    );
+    if (shortMatch) {
+      return { owner: shortMatch[1], repo: shortMatch[2], branch: shortMatch[3] };
+    }
+    try {
+      const u = new URL(trimmed);
+      if (!/^(www\.)?github\.com$/i.test(u.hostname)) return null;
+      const parts = u.pathname.replace(/^\/+|\/+$/g, '').split('/');
+      if (parts.length < 2) return null;
+      const owner = parts[0];
+      const repo = parts[1].replace(/\.git$/i, '');
+      let branch: string | undefined;
+      if (parts[2] === 'tree' && parts[3]) {
+        branch = parts.slice(3).join('/');
+      }
+      return { owner, repo, branch };
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const readFallbackBuildInfo = useCallback(() => {
+    const version = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.0.0';
+    const buildHash = typeof __APP_BUILD_HASH__ !== 'undefined' ? __APP_BUILD_HASH__ : 'dev';
+    const fileCount = typeof __APP_FILE_COUNT__ !== 'undefined' ? __APP_FILE_COUNT__ : 0;
+    return {
+      version,
+      buildHash,
+      dependenciesHash: '',
+      fileCount,
+      generatedAt: Date.now(),
+    };
+  }, []);
+
+  const safeParseJsonResponse = useCallback(async <T,>(res: Response): Promise<T | null> => {
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    const text = await res.text();
+    const trimmed = text.trim();
+    if (!trimmed || trimmed.startsWith('<')) return null;
+    if (!ct.includes('application/json') && !trimmed.startsWith('{') && !trimmed.startsWith('[')) {
+      return null;
+    }
+    try {
+      return JSON.parse(trimmed) as T;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const checkForUpdates = useCallback(
+    async (overrideSourceUrl?: string, explicitConfig?: UpdaterConfigResponse | null) => {
+      const activeConfig = explicitConfig ?? updaterConfig;
+      let savedLocalSource = '';
+      try {
+        const raw = localStorage.getItem('ytm_win11_updater_config');
+        if (raw) savedLocalSource = String(JSON.parse(raw)?.sourceUrl || '');
+      } catch {
+        // ignore
+      }
+      const targetSource = (
+        overrideSourceUrl ??
+        activeConfig?.sourceUrl ??
+        savedLocalSource ??
+        ''
+      ).trim();
+      const fallbackLocal = activeConfig?.local ?? readFallbackBuildInfo();
+
+      setUpdateCheckResult((prev) => ({ ...prev, status: 'checking', error: undefined }));
+      try {
+        const query = targetSource ? `?sourceUrl=${encodeURIComponent(targetSource)}` : '';
+        const res = await fetch(`/api/app-update/check${query}`);
+        const data = res.ok ? await safeParseJsonResponse<UpdateCheckResult>(res) : null;
+
+        if (data) {
+          if (
+            data.status === 'auth-required' &&
+            targetSource &&
+            window.ytmDesktop?.isElectron &&
+            typeof window.ytmDesktop.checkRemoteUpdate === 'function'
+          ) {
+            const elecRes = await window.ytmDesktop.checkRemoteUpdate(targetSource);
+            if (elecRes.status === 'ok' && elecRes.manifest) {
+              const localHash = data.local?.buildHash || fallbackLocal.buildHash;
+              const updateAvailable = Boolean(
+                elecRes.manifest.buildHash &&
+                  localHash &&
+                  elecRes.manifest.buildHash !== localHash
+              );
+              const result: UpdateCheckResult = {
+                status: updateAvailable ? 'update-available' : 'up-to-date',
+                sourceType: 'server',
+                local: data.local ?? fallbackLocal,
+                installedHash: data.installedHash ?? localHash,
+                remote: elecRes.manifest,
+              };
+              setUpdateCheckResult(result);
+              return result;
+            }
+            if (elecRes.status === 'error') {
+              const errRes: UpdateCheckResult = { status: 'error', error: elecRes.error };
+              setUpdateCheckResult(errRes);
+              return errRes;
+            }
+          }
+
+          setUpdateCheckResult(data);
+          return data;
+        }
+
+        // Fallback when backend /api/app-update/check returned HTML (static preview or older local backend)
+        const gh = targetSource ? parseGitHubSource(targetSource) : null;
+        if (gh) {
+          const branch = gh.branch || 'HEAD';
+          const ghRes = await fetch(
+            `https://api.github.com/repos/${encodeURIComponent(gh.owner)}/${encodeURIComponent(gh.repo)}/commits/${encodeURIComponent(branch)}`,
+            { headers: { Accept: 'application/vnd.github+json' } }
+          );
+          if (!ghRes.ok) {
+            const errRes: UpdateCheckResult = {
+              status: 'error',
+              error: `GitHub returned HTTP ${ghRes.status}. Check repo visibility or add a token on your desktop installation.`,
+            };
+            setUpdateCheckResult(errRes);
+            return errRes;
+          }
+          const commitJson = (await ghRes.json()) as {
+            sha?: string;
+            commit?: { message?: string; author?: { date?: string } };
+          };
+          const remoteHash = (commitJson.sha || '').slice(0, 12);
+          if (!remoteHash) {
+            const errRes: UpdateCheckResult = {
+              status: 'error',
+              error: 'GitHub commit response missing SHA.',
+            };
+            setUpdateCheckResult(errRes);
+            return errRes;
+          }
+          const localHash = activeConfig?.installedHash || fallbackLocal.buildHash;
+          const result: UpdateCheckResult = {
+            status: remoteHash !== localHash ? 'update-available' : 'up-to-date',
+            sourceType: 'github',
+            local: fallbackLocal,
+            installedHash: localHash,
+            remote: {
+              version: commitJson.commit?.message?.split('\n')[0] || 'Latest Commit',
+              buildHash: remoteHash,
+              generatedAt: commitJson.commit?.author?.date
+                ? Date.parse(commitJson.commit.author.date)
+                : Date.now(),
+            },
+          };
+          setUpdateCheckResult(result);
+          return result;
+        }
+
+        if (
+          targetSource &&
+          window.ytmDesktop?.isElectron &&
+          typeof window.ytmDesktop.checkRemoteUpdate === 'function'
+        ) {
+          const elecRes = await window.ytmDesktop.checkRemoteUpdate(targetSource);
+          if (elecRes.status === 'ok' && elecRes.manifest) {
+            const result: UpdateCheckResult = {
+              status:
+                elecRes.manifest.buildHash !== fallbackLocal.buildHash
+                  ? 'update-available'
+                  : 'up-to-date',
+              sourceType: 'server',
+              local: fallbackLocal,
+              installedHash: fallbackLocal.buildHash,
+              remote: elecRes.manifest,
+            };
+            setUpdateCheckResult(result);
+            return result;
+          }
+        }
+
+        if (!targetSource) {
+          const errRes: UpdateCheckResult = {
+            status: 'error',
+            error: 'Enter a GitHub repo (owner/repo or URL) or hosted app URL and click Save.',
+          };
+          setUpdateCheckResult(errRes);
+          return errRes;
+        }
+
+        const errRes: UpdateCheckResult = {
+          status: 'error',
+          error:
+            'Local updater backend is not reachable on this server instance. Try a GitHub repo URL above, or restart your local desktop server.',
+        };
+        setUpdateCheckResult(errRes);
+        return errRes;
+      } catch (err) {
+        const errRes: UpdateCheckResult = {
+          status: 'error',
+          error: err instanceof Error ? err.message : 'Update check failed',
+        };
+        setUpdateCheckResult(errRes);
+        return errRes;
+      }
+    },
+    [updaterConfig, parseGitHubSource, readFallbackBuildInfo, safeParseJsonResponse]
+  );
+
+  const handleInstallUpdate = useCallback(async () => {
+    const sourceUrl = updaterConfig?.sourceUrl || '';
+    const remoteHash = updateCheckResult.remote?.buildHash;
+    setIsInstallingUpdate(true);
+    try {
+      const res = await fetch('/api/app-update/install', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sourceUrl }),
+      });
+      if (res.status === 401 && window.ytmDesktop?.downloadAndApplyUpdate && sourceUrl) {
+        const elecApply = await window.ytmDesktop.downloadAndApplyUpdate({
+          sourceUrl,
+          remoteHash,
+        });
+        if (elecApply.ok) {
+          setUpdateInstallSuccess({
+            filesWritten: elecApply.filesWritten ?? 0,
+            depsChanged: Boolean(elecApply.depsChanged),
+          });
+          showToast('Update installed — click Restart Now to relaunch');
+          return;
+        }
+        if (elecApply.authRequired) {
+          setUpdateCheckResult((prev) => ({ ...prev, status: 'auth-required', authUrl: sourceUrl }));
+          return;
+        }
+        showToast(elecApply.error || 'Failed to install update');
+        return;
+      }
+
+      const data = await safeParseJsonResponse<{
+        ok?: boolean;
+        filesWritten?: number;
+        depsChanged?: boolean;
+        error?: string;
+      }>(res);
+      if (res.ok && data?.ok) {
+        setUpdateInstallSuccess({
+          filesWritten: data.filesWritten ?? 0,
+          depsChanged: Boolean(data.depsChanged),
+        });
+        showToast('Update installed — restart to apply');
+      } else {
+        showToast(data?.error || 'Update failed');
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Update failed');
+    } finally {
+      setIsInstallingUpdate(false);
+    }
+  }, [updaterConfig, updateCheckResult.remote, showToast, safeParseJsonResponse]);
+
+  const handleSaveUpdaterConfig = useCallback(
+    async (next: {
+      sourceUrl: string;
+      autoCheck: boolean;
+      autoInstall: boolean;
+      githubToken?: string;
+      clearToken?: boolean;
+    }) => {
+      const cleanSource = next.sourceUrl.trim().replace(/\/+$/, '');
+      try {
+        localStorage.setItem(
+          'ytm_win11_updater_config',
+          JSON.stringify({
+            sourceUrl: cleanSource,
+            autoCheck: next.autoCheck,
+            autoInstall: next.autoInstall,
+          })
+        );
+      } catch {
+        // ignore
+      }
+
+      const localInfo = updaterConfig?.local ?? readFallbackBuildInfo();
+      setUpdaterConfig((prev) => ({
+        sourceUrl: cleanSource,
+        hasGithubToken: next.clearToken ? false : Boolean(next.githubToken || prev?.hasGithubToken),
+        autoCheck: next.autoCheck,
+        autoInstall: next.autoInstall,
+        installedHash: prev?.installedHash || localInfo.buildHash,
+        lastCheckedAt: prev?.lastCheckedAt ?? null,
+        local: localInfo,
+        isLocalhost: prev?.isLocalhost ?? false,
+        isHostedPreview: prev?.isHostedPreview ?? true,
+      }));
+
+      try {
+        const res = await fetch('/api/app-update/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...next, sourceUrl: cleanSource }),
+        });
+        const postJson = res.ok ? await safeParseJsonResponse<{ ok?: boolean }>(res) : null;
+        if (postJson?.ok) {
+          const cfgRes = await fetch('/api/app-update/config');
+          const cfgJson = cfgRes.ok
+            ? await safeParseJsonResponse<UpdaterConfigResponse>(cfgRes)
+            : null;
+          if (cfgJson) {
+            setUpdaterConfig(cfgJson);
+          }
+          showToast('Updater settings saved');
+          return;
+        }
+      } catch {
+        // fallback below
+      }
+
+      showToast('Update source saved');
+    },
+    [updaterConfig, readFallbackBuildInfo, safeParseJsonResponse, showToast]
+  );
+
+  const handleAuthUpdateSource = useCallback(async () => {
+    const sourceUrl = updateCheckResult.authUrl || updaterConfig?.sourceUrl || '';
+    if (!sourceUrl || !window.ytmDesktop?.openUpdateAuth) return;
+    await window.ytmDesktop.openUpdateAuth(sourceUrl);
+    await checkForUpdates(sourceUrl);
+  }, [updateCheckResult.authUrl, updaterConfig, checkForUpdates]);
+
+  const handleApplyLocalZip = useCallback(
+    async (file: File) => {
+      setIsInstallingUpdate(true);
+      try {
+        const buf = await file.arrayBuffer();
+        const res = await fetch('/api/app-update/apply-zip', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/zip' },
+          body: buf,
+        });
+        const data = await safeParseJsonResponse<{
+          ok?: boolean;
+          filesWritten?: number;
+          depsChanged?: boolean;
+          error?: string;
+        }>(res);
+        if (res.ok && data?.ok) {
+          setUpdateInstallSuccess({
+            filesWritten: data.filesWritten ?? 0,
+            depsChanged: Boolean(data.depsChanged),
+          });
+          showToast(`Patched ${data.filesWritten ?? 0} files — restart to apply`);
+        } else {
+          showToast(data?.error || 'Failed to apply .zip update');
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Failed to apply .zip update');
+      } finally {
+        setIsInstallingUpdate(false);
+      }
+    },
+    [showToast, safeParseJsonResponse]
+  );
+
+  const handleRestartAfterUpdate = useCallback(async () => {
+    if (window.ytmDesktop?.relaunchApp) {
+      window.ytmDesktop.relaunchApp();
+      return;
+    }
+    try {
+      await fetch('/api/app-update/restart', { method: 'POST' });
+    } catch {
+      // expected as process exits
+    }
+    setTimeout(() => {
+      window.location.reload();
+    }, 2500);
+  }, []);
+
+  const startupUpdateCheckedRef = useRef(false);
+  useEffect(() => {
+    if (startupUpdateCheckedRef.current) return;
+    startupUpdateCheckedRef.current = true;
+
+    const loadClientFallbackConfig = (): UpdaterConfigResponse => {
+      const localInfo = readFallbackBuildInfo();
+      let stored: { sourceUrl?: string; autoCheck?: boolean; autoInstall?: boolean } = {};
+      try {
+        const raw = localStorage.getItem('ytm_win11_updater_config');
+        if (raw) stored = JSON.parse(raw);
+      } catch {
+        // ignore
+      }
+      return {
+        sourceUrl: stored.sourceUrl || '',
+        hasGithubToken: false,
+        autoCheck: stored.autoCheck ?? true,
+        autoInstall: stored.autoInstall ?? false,
+        installedHash: localInfo.buildHash,
+        lastCheckedAt: null,
+        local: localInfo,
+        isLocalhost:
+          typeof window !== 'undefined' &&
+          (window.location.hostname === 'localhost' ||
+            window.location.hostname === '127.0.0.1'),
+        isHostedPreview:
+          typeof window !== 'undefined' &&
+          window.location.hostname !== 'localhost' &&
+          window.location.hostname !== '127.0.0.1',
+      };
+    };
+
+    fetch('/api/app-update/config')
+      .then(async (r) => (r.ok ? await safeParseJsonResponse<UpdaterConfigResponse>(r) : null))
+      .then(async (cfg) => {
+        const effectiveCfg = cfg ?? loadClientFallbackConfig();
+        setUpdaterConfig(effectiveCfg);
+        if (cfg && cfg.isLocalhost && !cfg.isHostedPreview && cfg.autoCheck) {
+          const check = await checkForUpdates(cfg.sourceUrl, cfg);
+          if (check?.status === 'update-available') {
+            if (cfg.autoInstall) {
+              setIsInstallingUpdate(true);
+              try {
+                let installed: { ok?: boolean; filesWritten?: number; depsChanged?: boolean } | null = null;
+                const res = await fetch('/api/app-update/install', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ sourceUrl: cfg.sourceUrl }),
+                });
+                if (res.ok) {
+                  installed = await safeParseJsonResponse<{
+                    ok?: boolean;
+                    filesWritten?: number;
+                    depsChanged?: boolean;
+                  }>(res);
+                } else if (
+                  res.status === 401 &&
+                  window.ytmDesktop?.downloadAndApplyUpdate &&
+                  cfg.sourceUrl
+                ) {
+                  installed = await window.ytmDesktop.downloadAndApplyUpdate({
+                    sourceUrl: cfg.sourceUrl,
+                    remoteHash: check.remote?.buildHash,
+                  });
+                }
+                if (installed?.ok) {
+                  setUpdateInstallSuccess({
+                    filesWritten: installed.filesWritten ?? 0,
+                    depsChanged: Boolean(installed.depsChanged),
+                  });
+                  showToast('Update installed! Restart app to apply.', {
+                    label: 'Restart',
+                    onClick: () => void handleRestartAfterUpdate(),
+                  });
+                } else {
+                  showToast('Desktop update available!', {
+                    label: 'Update',
+                    onClick: () => setUpdaterOpen(true),
+                  });
+                }
+              } finally {
+                setIsInstallingUpdate(false);
+              }
+            } else {
+              showToast('Desktop update available!', {
+                label: 'Update',
+                onClick: () => setUpdaterOpen(true),
+              });
+            }
+          }
+        }
+      })
+      .catch(() => {
+        setUpdaterConfig(loadClientFallbackConfig());
+      });
+  }, [checkForUpdates, handleRestartAfterUpdate, readFallbackBuildInfo, safeParseJsonResponse, showToast]);
 
   const queueTracks = useMemo(
     () =>
@@ -3245,11 +3848,159 @@ export default function App() {
     </div>
   );
 
-  // Mini-Player Widget Mode
-  if (isMiniPlayer) {
-    return (
-      <>
-        {youtubeBridge}
+  const lyricsSyncPayload: LyricsSyncPayload = useMemo(
+    () => ({
+      trackId: currentTrack?.id ?? null,
+      title: currentTrack?.title ?? '',
+      artist: currentTrack?.artist ?? '',
+      artwork: currentTrack?.artwork ?? '',
+      lyrics: currentTrack?.lyrics ?? [],
+      currentTime,
+      isPlaying,
+      isLoadingLyrics: isLoadingTrackMeta,
+      theme,
+      accentColor,
+      opacity: lyricsOverlayOpacity,
+      locked: isLyricsOverlayLocked,
+    }),
+    [
+      currentTrack,
+      currentTime,
+      isPlaying,
+      isLoadingTrackMeta,
+      theme,
+      accentColor,
+      lyricsOverlayOpacity,
+      isLyricsOverlayLocked,
+    ]
+  );
+
+  const lyricsPayloadRef = useRef<LyricsSyncPayload>(lyricsSyncPayload);
+  lyricsPayloadRef.current = lyricsSyncPayload;
+  const lyricsChannelRef = useRef<BroadcastChannel | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('ytm_win11_lyrics_opacity', String(lyricsOverlayOpacity));
+    } catch {
+      // ignore
+    }
+  }, [lyricsOverlayOpacity]);
+
+  const pushLyricsSync = useCallback((payload: LyricsSyncPayload) => {
+    window.ytmDesktop?.sendLyricsState?.(payload);
+    try {
+      lyricsChannelRef.current?.postMessage({ kind: 'state', payload });
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleLyricsOverlayAction = useCallback(
+    (action: LyricsOverlayAction) => {
+      if (action.type === 'toggle-play') {
+        handleTogglePlay();
+      } else if (action.type === 'seek') {
+        handleSeek(action.time);
+      } else if (action.type === 'set-opacity') {
+        const clamped = Math.max(0, Math.min(1, action.opacity));
+        setLyricsOverlayOpacity(clamped);
+      } else if (action.type === 'set-locked') {
+        const nextLocked = Boolean(action.locked);
+        setIsLyricsOverlayLocked(nextLocked);
+        window.ytmDesktop?.setLyricsOverlayLocked?.(nextLocked);
+      } else if (action.type === 'retry-lyrics') {
+        handleRetryLyrics();
+      } else if (action.type === 'request-sync') {
+        pushLyricsSync(lyricsPayloadRef.current);
+      } else if (action.type === 'close') {
+        setIsLyricsOverlayOpen(false);
+        setIsLyricsOverlayLocked(false);
+        window.ytmDesktop?.setLyricsOverlayLocked?.(false);
+        window.ytmDesktop?.closeLyricsOverlay?.();
+      }
+    },
+    [handleTogglePlay, handleSeek, handleRetryLyrics, pushLyricsSync]
+  );
+
+  const handleLyricsOverlayActionRef = useRef(handleLyricsOverlayAction);
+  handleLyricsOverlayActionRef.current = handleLyricsOverlayAction;
+
+  useEffect(() => {
+    const channel =
+      typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(LYRICS_BROADCAST_CHANNEL) : null;
+    lyricsChannelRef.current = channel;
+    if (channel) {
+      channel.onmessage = (event) => {
+        const msg = event.data as { kind?: string; action?: LyricsOverlayAction } | undefined;
+        if (msg?.kind === 'action' && msg.action) {
+          handleLyricsOverlayActionRef.current(msg.action);
+        }
+      };
+    }
+
+    const unsubAction = window.ytmDesktop?.onLyricsAction?.((action: LyricsOverlayAction) => {
+      if (action) handleLyricsOverlayActionRef.current(action);
+    });
+    const unsubClosed = window.ytmDesktop?.onLyricsOverlayClosed?.(() => {
+      setIsLyricsOverlayOpen(false);
+      setIsLyricsOverlayLocked(false);
+    });
+
+    return () => {
+      unsubAction?.();
+      unsubClosed?.();
+      channel?.close();
+      lyricsChannelRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isLyricsOverlayOpen) return;
+    pushLyricsSync(lyricsSyncPayload);
+  }, [isLyricsOverlayOpen, lyricsSyncPayload, pushLyricsSync]);
+
+  const hasNativeLyricsOverlay =
+    typeof window !== 'undefined' &&
+    Boolean(
+      window.ytmDesktop?.isElectron &&
+        typeof window.ytmDesktop?.openLyricsOverlay === 'function'
+    );
+
+  const handleToggleLyricsOverlay = useCallback(() => {
+    const next = !isLyricsOverlayOpen;
+    setIsLyricsOverlayOpen(next);
+    if (hasNativeLyricsOverlay) {
+      if (next) {
+        window.ytmDesktop?.openLyricsOverlay?.();
+        window.ytmDesktop?.setLyricsOverlayLocked?.(isLyricsOverlayLocked);
+        pushLyricsSync(lyricsPayloadRef.current);
+      } else {
+        setIsLyricsOverlayLocked(false);
+        window.ytmDesktop?.setLyricsOverlayLocked?.(false);
+        window.ytmDesktop?.closeLyricsOverlay?.();
+      }
+    } else if (!next) {
+      setIsLyricsOverlayLocked(false);
+    }
+  }, [hasNativeLyricsOverlay, isLyricsOverlayOpen, isLyricsOverlayLocked, pushLyricsSync]);
+
+  const handleToggleLyricsOverlayLock = useCallback(() => {
+    const next = !isLyricsOverlayLocked;
+    setIsLyricsOverlayLocked(next);
+    if (hasNativeLyricsOverlay) {
+      window.ytmDesktop?.setLyricsOverlayLocked?.(next);
+    }
+  }, [hasNativeLyricsOverlay, isLyricsOverlayLocked]);
+
+  // Always render inside a consistent Fragment so YouTubePlayerBridge NEVER unmounts when switching Normal <-> Mini Player
+  return (
+    <>
+      {youtubeBridge}
+      {!hasNativeLyricsOverlay && isLyricsOverlayOpen && (
+        <InAppFloatingLyrics state={lyricsSyncPayload} onAction={handleLyricsOverlayAction} />
+      )}
+      {isMiniPlayer ? (
         <MiniPlayer
           currentTrack={currentTrack}
           isPlaying={isPlaying}
@@ -3270,25 +4021,20 @@ export default function App() {
           onToggleLike={toggleLike}
           onRestoreWindow={() => setIsMiniPlayer(false)}
         />
-      </>
-    );
-  }
-
-  return (
-    <div
-      className={`min-h-screen w-full ${
-        isMaximized
-          ? 'h-screen flex flex-col bg-zinc-100 dark:bg-[#111113]'
-          : 'min-h-screen flex items-center justify-center p-4 lg:p-6 bg-gradient-to-br from-zinc-300 via-zinc-200 to-zinc-300 dark:from-[#0a0a0d] dark:via-[#121318] dark:to-[#0a0a0c]'
-      }`}
-      onDragOver={(e) => {
-        e.preventDefault();
-        setIsDraggingFile(true);
-      }}
-      onDragLeave={() => setIsDraggingFile(false)}
-      onDrop={handleDrop}
-    >
-      {youtubeBridge}
+      ) : (
+        <div
+          className={`min-h-screen w-full ${
+            isMaximized
+              ? 'h-screen flex flex-col bg-zinc-100 dark:bg-[#111113]'
+              : 'min-h-screen flex items-center justify-center p-4 lg:p-6 bg-gradient-to-br from-zinc-300 via-zinc-200 to-zinc-300 dark:from-[#0a0a0d] dark:via-[#121318] dark:to-[#0a0a0c]'
+          }`}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setIsDraggingFile(true);
+          }}
+          onDragLeave={() => setIsDraggingFile(false)}
+          onDrop={handleDrop}
+        >
 
       {/* Unified App Shell (Spotify-style seamless outer frame + rounded panels) */}
       <div
@@ -3350,6 +4096,12 @@ export default function App() {
           onSignOut={() => void handleSignOut()}
           discordRpcStatus={discordRpcStatus.status}
           onOpenDiscordRpc={() => setDiscordRpcOpen(true)}
+          onOpenStreamOverlay={() => setStreamOverlayOpen(true)}
+          hasUpdateAvailable={updateCheckResult.status === 'update-available'}
+          onOpenUpdater={() => {
+            setUpdaterOpen(true);
+            void checkForUpdates();
+          }}
         />
 
         {/* Workspace Body */}
@@ -3416,6 +4168,8 @@ export default function App() {
               }
               onSeek={handleSeek}
               onRetryLyrics={handleRetryLyrics}
+              isLyricsOverlayOpen={isLyricsOverlayOpen}
+              onToggleLyricsOverlay={handleToggleLyricsOverlay}
               onOpenTrackContextMenu={(track, x, y) => openTrackContextMenu(track, x, y)}
               onClose={() => setIsNowPlayingOpen(false)}
             />
@@ -4710,6 +5464,8 @@ export default function App() {
           repeatMode={repeatMode}
           isLiked={currentTrack ? likedIds.includes(currentTrack.id) : false}
           isNowPlayingOpen={isNowPlayingOpen}
+          isLyricsOverlayOpen={isLyricsOverlayOpen}
+          isLyricsOverlayLocked={isLyricsOverlayLocked}
           eqBands={eqBands}
           eqPreset={eqPreset}
           crossfadeSeconds={crossfadeSeconds}
@@ -4728,6 +5484,8 @@ export default function App() {
           }
           onToggleLike={toggleLike}
           onToggleNowPlaying={() => setIsNowPlayingOpen((o) => !o)}
+          onToggleLyricsOverlay={handleToggleLyricsOverlay}
+          onToggleLyricsOverlayLock={handleToggleLyricsOverlayLock}
           onToggleMiniPlayer={() => setIsMiniPlayer(true)}
           onEqBandChange={handleEqBandChange}
           onEqPresetSelect={handleEqPresetSelect}
@@ -4818,6 +5576,32 @@ export default function App() {
         onSaveConfig={handleSaveDiscordConfig}
         onClearActivity={handleClearDiscordActivity}
       />
-    </div>
+      <StreamOverlayModal
+        open={streamOverlayOpen}
+        onClose={() => setStreamOverlayOpen(false)}
+        currentTrack={currentTrack}
+        isPlaying={isPlaying}
+        currentTime={currentTime}
+        trackDuration={trackDuration}
+        accentColor={accentColor}
+        theme={theme}
+      />
+      <UpdaterModal
+        open={updaterOpen}
+        onClose={() => setUpdaterOpen(false)}
+        config={updaterConfig}
+        checkResult={updateCheckResult}
+        isInstalling={isInstallingUpdate}
+        installSuccess={updateInstallSuccess}
+        onRefreshCheck={(overrideUrl) => checkForUpdates(overrideUrl).then(() => {})}
+        onSaveConfig={handleSaveUpdaterConfig}
+        onInstallUpdate={handleInstallUpdate}
+        onAuthSource={handleAuthUpdateSource}
+        onApplyLocalZip={handleApplyLocalZip}
+        onRestartApp={handleRestartAfterUpdate}
+      />
+        </div>
+      )}
+    </>
   );
 }

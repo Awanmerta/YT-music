@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Captions,
   ChevronDown,
   ChevronUp,
   Heart,
+  Lock,
   Pause,
   PictureInPicture2,
   Play,
@@ -32,6 +34,8 @@ interface PlayerBarProps {
   repeatMode: RepeatMode;
   isLiked: boolean;
   isNowPlayingOpen: boolean;
+  isLyricsOverlayOpen: boolean;
+  isLyricsOverlayLocked: boolean;
   eqBands: EqBand[];
   eqPreset: EqPresetName | 'Custom';
   crossfadeSeconds: number;
@@ -45,6 +49,8 @@ interface PlayerBarProps {
   onCycleRepeat: () => void;
   onToggleLike: (trackId: string) => void;
   onToggleNowPlaying: () => void;
+  onToggleLyricsOverlay: () => void;
+  onToggleLyricsOverlayLock: () => void;
   onToggleMiniPlayer: () => void;
   onEqBandChange: (index: number, gain: number) => void;
   onEqPresetSelect: (preset: EqPresetName) => void;
@@ -62,6 +68,8 @@ export function PlayerBar({
   repeatMode,
   isLiked,
   isNowPlayingOpen,
+  isLyricsOverlayOpen,
+  isLyricsOverlayLocked,
   eqBands,
   eqPreset,
   crossfadeSeconds,
@@ -75,6 +83,8 @@ export function PlayerBar({
   onCycleRepeat,
   onToggleLike,
   onToggleNowPlaying,
+  onToggleLyricsOverlay,
+  onToggleLyricsOverlayLock,
   onToggleMiniPlayer,
   onEqBandChange,
   onEqPresetSelect,
@@ -352,6 +362,35 @@ export function PlayerBar({
             </div>
           )}
         </div>
+
+        {/* Floating Transparent Lyrics Window */}
+        <Tooltip content={isLyricsOverlayOpen ? 'Close Floating Lyrics' : 'Floating Lyrics Window'}>
+          <button
+            type="button"
+            onClick={onToggleLyricsOverlay}
+            aria-label={isLyricsOverlayOpen ? 'Close Floating Lyrics Window' : 'Open Floating Lyrics Window'}
+            className={`w-8 h-8 flex items-center justify-center rounded-lg transition-all duration-150 active:scale-95 ${
+              isLyricsOverlayOpen
+                ? 'text-rose-600 dark:text-rose-400 bg-rose-500/15'
+                : 'text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10'
+            }`}
+          >
+            <Captions size={16} />
+          </button>
+        </Tooltip>
+
+        {isLyricsOverlayOpen && isLyricsOverlayLocked && (
+          <Tooltip content="Unlock Floating Lyrics">
+            <button
+              type="button"
+              onClick={onToggleLyricsOverlayLock}
+              aria-label="Unlock Floating Lyrics"
+              className="w-8 h-8 flex items-center justify-center rounded-lg text-rose-600 dark:text-rose-400 bg-rose-500/15 hover:bg-rose-500/25 active:scale-95 transition-all duration-150"
+            >
+              <Lock size={14} />
+            </button>
+          </Tooltip>
+        )}
 
         {/* Mini Player */}
         <Tooltip content="Mini-Player Widget">

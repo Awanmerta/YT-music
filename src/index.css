@@ -100,3 +100,21 @@ html.corruption-mist-active .corruption-panel,
 html.corruption-active .corruption-panel {
   background-color: transparent !important;
 }
+
+html.lyrics-overlay-mode,
+html.lyrics-overlay-mode body,
+html.lyrics-overlay-mode #root {
+  background: transparent !important;
+  background-color: transparent !important;
+  overflow: hidden !important;
+}
+
+.hide-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.hide-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+

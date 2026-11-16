@@ -1,4 +1,5 @@
 import express from 'express';
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -84,11 +85,12 @@ function normalizeSong(raw: any) {
 }
 
 app.get('/api/health', async (_req, res) => {
+  const local = computeLocalBuildManifest();
   try {
     await getYtm();
-    res.json({ ok: true, ytmReady: true });
+    res.json({ ok: true, ytmReady: true, hasUpdater: true, buildHash: local.buildHash });
   } catch (err) {
-    res.json({ ok: true, ytmReady: false, error: String(err) });
+    res.json({ ok: true, ytmReady: false, hasUpdater: true, buildHash: local.buildHash, error: String(err) });
   }
 });
 
@@ -1018,34 +1020,183 @@ function collectProjectFiles(dirPath: string, relBase: string, out: Array<{ name
   }
 }
 
-app.get('/api/download-project', (_req, res) => {
-  try {
-    const entries: Array<{ name: string; data: Buffer }> = [];
-    const rootFiles = [
-      'package.json',
-      'tsconfig.json',
-      'vite.config.ts',
-      'index.html',
-      'server.ts',
-      'metadata.json',
-      'firebase-applet-config.json',
-      'firestore.rules',
-      'firebase-blueprint.json',
-      'eslint.config.mjs',
-    ];
-    for (const file of rootFiles) {
-      const full = path.join(__dirname, file);
-      if (fs.existsSync(full)) {
-        entries.push({ name: `yt-music-windows11/${file}`, data: fs.readFileSync(full) });
-      }
+function collectCoreProjectEntries(): Array<{ name: string; data: Buffer }> {
+  const entries: Array<{ name: string; data: Buffer }> = [];
+  const rootFiles = [
+    'package.json',
+    'tsconfig.json',
+    'vite.config.ts',
+    'index.html',
+    'server.ts',
+    'metadata.json',
+    'firebase-applet-config.json',
+    'firestore.rules',
+    'firebase-blueprint.json',
+    'eslint.config.mjs',
+  ];
+  for (const file of rootFiles) {
+    const full = path.join(__dirname, file);
+    if (fs.existsSync(full)) {
+      entries.push({ name: `yt-music-windows11/${file}`, data: fs.readFileSync(full) });
     }
-    collectProjectFiles(path.join(__dirname, 'src'), 'src', entries);
-    collectProjectFiles(path.join(__dirname, 'public'), 'public', entries);
-    collectProjectFiles(path.join(__dirname, 'electron'), 'electron', entries);
+  }
+  collectProjectFiles(path.join(__dirname, 'src'), 'src', entries);
+  collectProjectFiles(path.join(__dirname, 'public'), 'public', entries);
+  collectProjectFiles(path.join(__dirname, 'electron'), 'electron', entries);
+  return entries;
+}
+
+const DEFAULT_UPDATE_SOURCE_URL =
+  'https://ais-pre-5hyjkyhiiwwmgonb7m3p52-885609705923.asia-east1.run.app';
+const UPDATER_CONFIG_PATH = path.join(__dirname, '.ytm-updater.json');
+
+interface UpdaterConfig {
+  sourceUrl: string;
+  githubToken?: string;
+  autoCheck: boolean;
+  autoInstall: boolean;
+  installedHash?: string;
+  lastCheckedAt?: number;
+}
+
+interface BuildManifest {
+  version: string;
+  buildHash: string;
+  dependenciesHash: string;
+  fileCount: number;
+  generatedAt: number;
+}
+
+let cachedManifest: { value: BuildManifest; expiresAt: number } | null = null;
+
+function readPackageDepsHash(pkgRaw?: string): { version: string; dependenciesHash: string } {
+  try {
+    const raw = pkgRaw ?? fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8');
+    const parsed = JSON.parse(raw) as {
+      version?: string;
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+    };
+    const depsHash = crypto
+      .createHash('sha256')
+      .update(
+        JSON.stringify({
+          dependencies: parsed.dependencies ?? {},
+          devDependencies: parsed.devDependencies ?? {},
+        })
+      )
+      .digest('hex')
+      .slice(0, 12);
+    return { version: parsed.version || '0.0.0', dependenciesHash: depsHash };
+  } catch {
+    return { version: '0.0.0', dependenciesHash: 'unknown' };
+  }
+}
+
+function computeLocalBuildManifest(forceRefresh = false): BuildManifest {
+  const now = Date.now();
+  if (!forceRefresh && cachedManifest && cachedManifest.expiresAt > now) {
+    return cachedManifest.value;
+  }
+  const entries = collectCoreProjectEntries().sort((a, b) => a.name.localeCompare(b.name));
+  const hash = crypto.createHash('sha256');
+  for (const entry of entries) {
+    const fileHash = crypto.createHash('sha256').update(entry.data).digest('hex');
+    hash.update(`${entry.name}:${fileHash}\n`);
+  }
+  const { version, dependenciesHash } = readPackageDepsHash();
+  const manifest: BuildManifest = {
+    version,
+    buildHash: hash.digest('hex').slice(0, 12),
+    dependenciesHash,
+    fileCount: entries.length,
+    generatedAt: now,
+  };
+  cachedManifest = { value: manifest, expiresAt: now + 5000 };
+  return manifest;
+}
+
+function loadUpdaterConfig(): UpdaterConfig {
+  const defaults: UpdaterConfig = {
+    sourceUrl: DEFAULT_UPDATE_SOURCE_URL,
+    autoCheck: true,
+    autoInstall: false,
+  };
+  try {
+    if (fs.existsSync(UPDATER_CONFIG_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(UPDATER_CONFIG_PATH, 'utf8')) as Partial<UpdaterConfig>;
+      return {
+        sourceUrl:
+          typeof parsed.sourceUrl === 'string' && parsed.sourceUrl.trim()
+            ? parsed.sourceUrl.trim().replace(/\/+$/, '')
+            : defaults.sourceUrl,
+        githubToken: typeof parsed.githubToken === 'string' ? parsed.githubToken : undefined,
+        autoCheck: typeof parsed.autoCheck === 'boolean' ? parsed.autoCheck : true,
+        autoInstall: typeof parsed.autoInstall === 'boolean' ? parsed.autoInstall : false,
+        installedHash: typeof parsed.installedHash === 'string' ? parsed.installedHash : undefined,
+        lastCheckedAt: typeof parsed.lastCheckedAt === 'number' ? parsed.lastCheckedAt : undefined,
+      };
+    }
+  } catch {
+    // ignore corrupt config
+  }
+  return defaults;
+}
+
+function saveUpdaterConfig(next: UpdaterConfig) {
+  try {
+    fs.writeFileSync(UPDATER_CONFIG_PATH, JSON.stringify(next, null, 2), 'utf8');
+  } catch {
+    // ignore write failures
+  }
+}
+
+function resolveRequestOrigin(req: express.Request): string {
+  const originHeader = req.get('origin');
+  if (originHeader && /^https?:\/\//i.test(originHeader)) {
+    try {
+      const u = new URL(originHeader);
+      if (u.hostname !== 'localhost' && u.hostname !== '127.0.0.1') {
+        return u.origin;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  const host = req.get('x-forwarded-host') || req.get('host') || '';
+  const proto = req.get('x-forwarded-proto') || req.protocol || 'https';
+  if (host && !host.startsWith('localhost') && !host.startsWith('127.0.0.1')) {
+    return `${proto}://${host}`;
+  }
+  return loadUpdaterConfig().sourceUrl || DEFAULT_UPDATE_SOURCE_URL;
+}
+
+app.get('/api/download-project', (req, res) => {
+  try {
+    const entries = collectCoreProjectEntries();
+    const manifest = computeLocalBuildManifest();
+    const seedSourceUrl = resolveRequestOrigin(req);
 
     entries.push({
       name: 'yt-music-windows11/.npmrc',
       data: Buffer.from('legacy-peer-deps=true\r\n', 'utf8'),
+    });
+
+    entries.push({
+      name: 'yt-music-windows11/.ytm-updater.json',
+      data: Buffer.from(
+        JSON.stringify(
+          {
+            sourceUrl: seedSourceUrl,
+            autoCheck: true,
+            autoInstall: false,
+            installedHash: manifest.buildHash,
+          },
+          null,
+          2
+        ) + '\r\n',
+        'utf8'
+      ),
     });
 
     const nodeBootstrapLines = [
@@ -1084,7 +1235,9 @@ app.get('/api/download-project', (_req, res) => {
       ':start_web',
       'echo Starting YT Music for Windows 11 at http://localhost:3000 ...',
       'start "" http://localhost:3000',
+      ':run_web_loop',
       'call npm run dev',
+      'if %errorlevel% equ 42 goto :run_web_loop',
       'if %errorlevel% neq 0 goto :failed',
       'goto :eof',
       ':failed',
@@ -1114,6 +1267,7 @@ app.get('/api/download-project', (_req, res) => {
       ':launch_electron',
       'echo Launching YT Music for Windows 11 Desktop Window...',
       'call npx electron electron/main.cjs',
+      'if %errorlevel% equ 42 goto :launch_electron',
       'if %errorlevel% neq 0 goto :failed',
       'goto :eof',
       ':failed',
@@ -1582,6 +1736,597 @@ app.post('/api/discord-rpc/activity', async (req, res) => {
   const { track } = req.body || {};
   await discordRpc.setActivity(track || null);
   res.json(discordRpc.getStatus());
+});
+
+interface StreamOverlayLyricLine {
+  time: number;
+  text: string;
+}
+
+interface StreamOverlaySnapshot {
+  trackId: string | null;
+  title: string;
+  artist: string;
+  album: string;
+  artwork: string;
+  isPlaying: boolean;
+  currentTime: number;
+  duration: number;
+  accentColor: string;
+  theme: 'dark' | 'light';
+  lyrics: StreamOverlayLyricLine[];
+  updatedAt: number;
+}
+
+let streamOverlayState: StreamOverlaySnapshot = {
+  trackId: null,
+  title: '',
+  artist: '',
+  album: '',
+  artwork: '',
+  isPlaying: false,
+  currentTime: 0,
+  duration: 0,
+  accentColor: '#e11d48',
+  theme: 'dark',
+  lyrics: [],
+  updatedAt: Date.now(),
+};
+
+const streamOverlayClients = new Set<express.Response>();
+
+function getInterpolatedOverlayState(): StreamOverlaySnapshot {
+  if (!streamOverlayState.isPlaying || streamOverlayState.duration <= 0) {
+    return streamOverlayState;
+  }
+  const elapsed = Math.max(0, (Date.now() - streamOverlayState.updatedAt) / 1000);
+  return {
+    ...streamOverlayState,
+    currentTime: Math.min(streamOverlayState.duration, streamOverlayState.currentTime + elapsed),
+  };
+}
+
+app.get('/api/stream-overlay', (_req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(getInterpolatedOverlayState());
+});
+
+app.post('/api/stream-overlay', (req, res) => {
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Partial<StreamOverlaySnapshot>;
+  const rawLyrics = Array.isArray(body.lyrics) ? body.lyrics : [];
+  const lyrics: StreamOverlayLyricLine[] = rawLyrics
+    .filter(
+      (line): line is StreamOverlayLyricLine =>
+        Boolean(line) &&
+        typeof line === 'object' &&
+        typeof line.time === 'number' &&
+        Number.isFinite(line.time) &&
+        typeof line.text === 'string'
+    )
+    .slice(0, 500)
+    .map((line) => ({ time: Math.max(0, line.time), text: line.text }));
+
+  streamOverlayState = {
+    trackId: typeof body.trackId === 'string' ? body.trackId : null,
+    title: typeof body.title === 'string' ? body.title : '',
+    artist: typeof body.artist === 'string' ? body.artist : '',
+    album: typeof body.album === 'string' ? body.album : '',
+    artwork: typeof body.artwork === 'string' ? body.artwork : '',
+    isPlaying: Boolean(body.isPlaying),
+    currentTime:
+      typeof body.currentTime === 'number' && Number.isFinite(body.currentTime)
+        ? Math.max(0, body.currentTime)
+        : 0,
+    duration:
+      typeof body.duration === 'number' && Number.isFinite(body.duration)
+        ? Math.max(0, body.duration)
+        : 0,
+    accentColor:
+      typeof body.accentColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.accentColor)
+        ? body.accentColor
+        : '#e11d48',
+    theme: body.theme === 'light' ? 'light' : 'dark',
+    lyrics,
+    updatedAt: Date.now(),
+  };
+
+  const payload = `data: ${JSON.stringify(streamOverlayState)}\n\n`;
+  for (const client of streamOverlayClients) {
+    try {
+      client.write(payload);
+    } catch {
+      streamOverlayClients.delete(client);
+    }
+  }
+  res.json({ ok: true });
+});
+
+app.get('/api/stream-overlay/events', (req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+
+  streamOverlayClients.add(res);
+  res.write(`data: ${JSON.stringify(getInterpolatedOverlayState())}\n\n`);
+
+  const keepAlive = setInterval(() => {
+    try {
+      res.write(': ping\n\n');
+    } catch {
+      clearInterval(keepAlive);
+      streamOverlayClients.delete(res);
+    }
+  }, 15000);
+
+  req.on('close', () => {
+    clearInterval(keepAlive);
+    streamOverlayClients.delete(res);
+  });
+});
+
+// Pure-Node In-Place Auto-Updater (ZIP extractor + GitHub/Server remote update support)
+function parseZipEntries(zipBuf: Buffer): Array<{ name: string; data: Buffer }> {
+  if (zipBuf.length < 22) {
+    throw new Error('Archive is too small to be a valid ZIP file');
+  }
+
+  let eocdOffset = -1;
+  const searchStart = Math.max(0, zipBuf.length - 65557);
+  for (let i = zipBuf.length - 22; i >= searchStart; i--) {
+    if (zipBuf.readUInt32LE(i) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset < 0) {
+    throw new Error('Invalid ZIP file (End of Central Directory not found)');
+  }
+
+  const totalEntries = zipBuf.readUInt16LE(eocdOffset + 10);
+  const centralDirOffset = zipBuf.readUInt32LE(eocdOffset + 16);
+  const rawEntries: Array<{ name: string; data: Buffer }> = [];
+
+  let cursor = centralDirOffset;
+  for (let i = 0; i < totalEntries; i++) {
+    if (cursor + 46 > zipBuf.length || zipBuf.readUInt32LE(cursor) !== 0x02014b50) {
+      throw new Error('Corrupted ZIP Central Directory header');
+    }
+    const method = zipBuf.readUInt16LE(cursor + 10);
+    const expectedCrc = zipBuf.readUInt32LE(cursor + 16);
+    const compressedSize = zipBuf.readUInt32LE(cursor + 20);
+    const nameLen = zipBuf.readUInt16LE(cursor + 28);
+    const extraLen = zipBuf.readUInt16LE(cursor + 30);
+    const commentLen = zipBuf.readUInt16LE(cursor + 32);
+    const localHeaderOffset = zipBuf.readUInt32LE(cursor + 42);
+
+    const rawName = zipBuf
+      .subarray(cursor + 46, cursor + 46 + nameLen)
+      .toString('utf8')
+      .replace(/\\/g, '/');
+    cursor += 46 + nameLen + extraLen + commentLen;
+
+    if (!rawName || rawName.endsWith('/')) continue;
+
+    if (localHeaderOffset + 30 > zipBuf.length || zipBuf.readUInt32LE(localHeaderOffset) !== 0x04034b50) {
+      throw new Error(`Corrupted ZIP Local File Header for ${rawName}`);
+    }
+    const localNameLen = zipBuf.readUInt16LE(localHeaderOffset + 26);
+    const localExtraLen = zipBuf.readUInt16LE(localHeaderOffset + 28);
+    const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+    const dataEnd = dataStart + compressedSize;
+    if (dataEnd > zipBuf.length) {
+      throw new Error(`Truncated ZIP entry data for ${rawName}`);
+    }
+
+    const compressedBuf = zipBuf.subarray(dataStart, dataEnd);
+    let data: Buffer;
+    if (method === 0) {
+      data = Buffer.from(compressedBuf);
+    } else if (method === 8) {
+      data = zlib.inflateRawSync(compressedBuf);
+    } else {
+      throw new Error(`Unsupported ZIP compression method (${method}) for ${rawName}`);
+    }
+
+    if (calcCrc32(data) !== expectedCrc) {
+      throw new Error(`CRC32 checksum mismatch for ${rawName}`);
+    }
+    rawEntries.push({ name: rawName, data });
+  }
+
+  if (rawEntries.length === 0) {
+    throw new Error('ZIP archive contains no files');
+  }
+
+  // Strip shared top-level folder prefix (e.g., "yt-music-windows11/" or GitHub "owner-repo-sha/")
+  const firstSegments = new Set(
+    rawEntries.map((e) => {
+      const idx = e.name.indexOf('/');
+      return idx > 0 ? e.name.slice(0, idx) : '';
+    })
+  );
+  const sharedRoot = firstSegments.size === 1 ? Array.from(firstSegments)[0] : '';
+  const prefix = sharedRoot ? `${sharedRoot}/` : '';
+
+  return rawEntries.map((e) => ({
+    name: prefix && e.name.startsWith(prefix) ? e.name.slice(prefix.length) : e.name,
+    data: e.data,
+  }));
+}
+
+const PROTECTED_UPDATE_PREFIXES = ['node_modules/', '.git/', 'dist/', 'dev-dist/'];
+const PROTECTED_UPDATE_FILES = new Set([
+  '.env',
+  '.env.local',
+  '.ytm-discord-rpc.json',
+  '.ytm-updater.json',
+]);
+
+function isLocalhostRequest(req: express.Request): boolean {
+  const host = (req.hostname || '').toLowerCase();
+  return host === 'localhost' || host === '127.0.0.1' || host === '::1';
+}
+
+function runNpmInstall(): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const isWin = process.platform === 'win32';
+    const cmd = isWin ? 'cmd.exe' : 'npm';
+    const args = isWin
+      ? ['/c', 'npm', 'install', '--legacy-peer-deps']
+      : ['install', '--legacy-peer-deps'];
+    const child = spawn(cmd, args, {
+      cwd: __dirname,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    let stderr = '';
+    child.stderr?.on('data', (d) => {
+      stderr += String(d);
+    });
+    child.on('error', (err) => reject(err));
+    child.on('close', (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(`npm install exited with code ${code}: ${stderr.slice(-400)}`));
+    });
+  });
+}
+
+async function applyUpdateZipBuffer(
+  zipBuf: Buffer,
+  overrideHash?: string
+): Promise<{
+  filesWritten: number;
+  depsChanged: boolean;
+  manifest: BuildManifest;
+}> {
+  const entries = parseZipEntries(zipBuf);
+  const hasAppFiles = entries.some(
+    (e) => e.name === 'package.json' || e.name === 'server.ts' || e.name.startsWith('src/')
+  );
+  if (!hasAppFiles) {
+    throw new Error('ZIP does not appear to be a YT Music for Windows 11 bundle');
+  }
+
+  const oldDepsHash = readPackageDepsHash().dependenciesHash;
+  const resolvedRoot = path.resolve(__dirname);
+  let filesWritten = 0;
+
+  for (const entry of entries) {
+    const cleanRel = entry.name.replace(/^\/+/, '');
+    if (!cleanRel || cleanRel.includes('\0')) continue;
+    if (PROTECTED_UPDATE_FILES.has(cleanRel)) continue;
+    if (PROTECTED_UPDATE_PREFIXES.some((p) => cleanRel.startsWith(p))) continue;
+    if (cleanRel.split('/').some((seg) => seg === '..')) {
+      throw new Error(`Unsafe path in archive: ${cleanRel}`);
+    }
+
+    const destPath = path.resolve(resolvedRoot, cleanRel);
+    if (!destPath.startsWith(resolvedRoot + path.sep)) {
+      throw new Error(`Path escapes project directory: ${cleanRel}`);
+    }
+
+    fs.mkdirSync(path.dirname(destPath), { recursive: true });
+    fs.writeFileSync(destPath, entry.data);
+    filesWritten++;
+  }
+
+  const newDepsHash = readPackageDepsHash().dependenciesHash;
+  const depsChanged = oldDepsHash !== newDepsHash;
+  if (depsChanged) {
+    await runNpmInstall();
+  }
+
+  cachedManifest = null;
+  const manifest = computeLocalBuildManifest(true);
+  const cfg = loadUpdaterConfig();
+  saveUpdaterConfig({
+    ...cfg,
+    installedHash: overrideHash || manifest.buildHash,
+    lastCheckedAt: Date.now(),
+  });
+
+  return { filesWritten, depsChanged, manifest };
+}
+
+function parseGitHubRepoUrl(rawUrl: string): { owner: string; repo: string; branch?: string } | null {
+  const trimmed = rawUrl.trim();
+  const shortMatch = trimmed.match(/^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)(?:#([A-Za-z0-9_./-]+))?$/);
+  if (shortMatch) {
+    return { owner: shortMatch[1], repo: shortMatch[2], branch: shortMatch[3] };
+  }
+  try {
+    const u = new URL(trimmed);
+    if (!/^(www\.)?github\.com$/i.test(u.hostname)) return null;
+    const parts = u.pathname.replace(/^\/+|\/+$/g, '').split('/');
+    if (parts.length < 2) return null;
+    const owner = parts[0];
+    const repo = parts[1].replace(/\.git$/i, '');
+    let branch: string | undefined;
+    if (parts[2] === 'tree' && parts[3]) {
+      branch = parts.slice(3).join('/');
+    }
+    return { owner, repo, branch };
+  } catch {
+    return null;
+  }
+}
+
+app.get('/api/app-update/manifest', (_req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(computeLocalBuildManifest());
+});
+
+app.get('/api/app-update/config', (req, res) => {
+  const cfg = loadUpdaterConfig();
+  const local = computeLocalBuildManifest();
+  res.json({
+    sourceUrl: cfg.sourceUrl,
+    hasGithubToken: Boolean(cfg.githubToken),
+    autoCheck: cfg.autoCheck,
+    autoInstall: cfg.autoInstall,
+    installedHash: cfg.installedHash || local.buildHash,
+    lastCheckedAt: cfg.lastCheckedAt || null,
+    local,
+    isLocalhost: isLocalhostRequest(req),
+    isHostedPreview: process.env.DISABLE_HMR === 'true',
+  });
+});
+
+app.post('/api/app-update/config', (req, res) => {
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Partial<UpdaterConfig> & {
+    clearToken?: boolean;
+  };
+  const current = loadUpdaterConfig();
+  const nextSource =
+    typeof body.sourceUrl === 'string' && body.sourceUrl.trim()
+      ? body.sourceUrl.trim().replace(/\/+$/, '')
+      : current.sourceUrl;
+
+  const next: UpdaterConfig = {
+    ...current,
+    sourceUrl: nextSource,
+    autoCheck: typeof body.autoCheck === 'boolean' ? body.autoCheck : current.autoCheck,
+    autoInstall: typeof body.autoInstall === 'boolean' ? body.autoInstall : current.autoInstall,
+    githubToken: body.clearToken
+      ? undefined
+      : typeof body.githubToken === 'string' && body.githubToken.trim()
+      ? body.githubToken.trim()
+      : current.githubToken,
+  };
+  saveUpdaterConfig(next);
+  res.json({
+    ok: true,
+    sourceUrl: next.sourceUrl,
+    hasGithubToken: Boolean(next.githubToken),
+    autoCheck: next.autoCheck,
+    autoInstall: next.autoInstall,
+  });
+});
+
+app.get('/api/app-update/check', async (req, res) => {
+  const cfg = loadUpdaterConfig();
+  const sourceUrl =
+    typeof req.query.sourceUrl === 'string' && req.query.sourceUrl.trim()
+      ? req.query.sourceUrl.trim().replace(/\/+$/, '')
+      : cfg.sourceUrl;
+  const local = computeLocalBuildManifest();
+  const installedHash = cfg.installedHash || local.buildHash;
+
+  const gh = parseGitHubRepoUrl(sourceUrl);
+  if (gh) {
+    try {
+      const headers: Record<string, string> = {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'yt-music-windows11-updater',
+      };
+      if (cfg.githubToken) headers.Authorization = `Bearer ${cfg.githubToken}`;
+
+      const branch = gh.branch || 'HEAD';
+      const commitRes = await fetch(
+        `https://api.github.com/repos/${encodeURIComponent(gh.owner)}/${encodeURIComponent(gh.repo)}/commits/${encodeURIComponent(branch)}`,
+        { headers }
+      );
+      if (commitRes.status === 401 || commitRes.status === 403 || commitRes.status === 404) {
+        return res.json({
+          status: 'error',
+          error: `GitHub returned HTTP ${commitRes.status}. Add a Personal Access Token if this repo is private.`,
+          local,
+          installedHash,
+        });
+      }
+      const commitJson = (await commitRes.json()) as {
+        sha?: string;
+        commit?: { message?: string; author?: { date?: string } };
+      };
+      const remoteHash = (commitJson.sha || '').slice(0, 12);
+      if (!remoteHash) {
+        return res.json({ status: 'error', error: 'Invalid GitHub commit response', local, installedHash });
+      }
+      saveUpdaterConfig({ ...cfg, lastCheckedAt: Date.now() });
+      const updateAvailable = remoteHash !== installedHash && remoteHash !== local.buildHash;
+      return res.json({
+        status: updateAvailable ? 'update-available' : 'up-to-date',
+        sourceType: 'github',
+        local,
+        installedHash,
+        remote: {
+          version: commitJson.commit?.message?.split('\n')[0] || 'Latest Commit',
+          buildHash: remoteHash,
+          generatedAt: commitJson.commit?.author?.date
+            ? Date.parse(commitJson.commit.author.date)
+            : Date.now(),
+        },
+      });
+    } catch (err) {
+      return res.json({ status: 'error', error: String(err), local, installedHash });
+    }
+  }
+
+  try {
+    const manifestUrl = `${sourceUrl.replace(/\/+$/, '')}/api/app-update/manifest`;
+    const r = await fetch(manifestUrl, {
+      redirect: 'manual',
+      headers: { Accept: 'application/json' },
+    });
+
+    if (r.status >= 300 && r.status < 400) {
+      return res.json({
+        status: 'auth-required',
+        authUrl: sourceUrl,
+        local,
+        installedHash,
+      });
+    }
+    if (r.status === 401 || r.status === 403) {
+      return res.json({
+        status: 'auth-required',
+        authUrl: sourceUrl,
+        local,
+        installedHash,
+      });
+    }
+    const contentType = r.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) {
+      return res.json({
+        status: 'auth-required',
+        authUrl: sourceUrl,
+        local,
+        installedHash,
+      });
+    }
+    const remote = (await r.json()) as BuildManifest;
+    saveUpdaterConfig({ ...cfg, lastCheckedAt: Date.now() });
+    const updateAvailable = Boolean(remote?.buildHash && remote.buildHash !== local.buildHash);
+    return res.json({
+      status: updateAvailable ? 'update-available' : 'up-to-date',
+      sourceType: 'server',
+      local,
+      installedHash,
+      remote,
+    });
+  } catch (err) {
+    return res.json({ status: 'error', error: String(err), local, installedHash });
+  }
+});
+
+app.post('/api/app-update/install', async (req, res) => {
+  if (!isLocalhostRequest(req) || process.env.DISABLE_HMR === 'true') {
+    return res.status(403).json({
+      error: 'In-place updates only run on your local desktop installation (localhost).',
+    });
+  }
+  const cfg = loadUpdaterConfig();
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as { sourceUrl?: string };
+  const sourceUrl =
+    typeof body.sourceUrl === 'string' && body.sourceUrl.trim()
+      ? body.sourceUrl.trim().replace(/\/+$/, '')
+      : cfg.sourceUrl;
+
+  const gh = parseGitHubRepoUrl(sourceUrl);
+  try {
+    let zipBuf: Buffer;
+    let overrideHash: string | undefined;
+
+    if (gh) {
+      const headers: Record<string, string> = {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'yt-music-windows11-updater',
+      };
+      if (cfg.githubToken) headers.Authorization = `Bearer ${cfg.githubToken}`;
+      const branch = gh.branch || 'HEAD';
+      const commitRes = await fetch(
+        `https://api.github.com/repos/${encodeURIComponent(gh.owner)}/${encodeURIComponent(gh.repo)}/commits/${encodeURIComponent(branch)}`,
+        { headers }
+      );
+      if (commitRes.ok) {
+        const commitJson = (await commitRes.json()) as { sha?: string };
+        overrideHash = commitJson.sha?.slice(0, 12);
+      }
+      const zipRes = await fetch(
+        `https://api.github.com/repos/${encodeURIComponent(gh.owner)}/${encodeURIComponent(gh.repo)}/zipball/${encodeURIComponent(branch)}`,
+        { headers }
+      );
+      if (!zipRes.ok) {
+        return res.status(502).json({ error: `Failed to download GitHub archive (HTTP ${zipRes.status})` });
+      }
+      zipBuf = Buffer.from(await zipRes.arrayBuffer());
+    } else {
+      const zipRes = await fetch(`${sourceUrl}/api/download-project`, { redirect: 'manual' });
+      if (
+        (zipRes.status >= 300 && zipRes.status < 400) ||
+        zipRes.status === 401 ||
+        zipRes.status === 403
+      ) {
+        return res.status(401).json({ status: 'auth-required', authUrl: sourceUrl });
+      }
+      if (!zipRes.ok) {
+        return res.status(502).json({ error: `Update download failed (HTTP ${zipRes.status})` });
+      }
+      zipBuf = Buffer.from(await zipRes.arrayBuffer());
+    }
+
+    const result = await applyUpdateZipBuffer(zipBuf, overrideHash);
+    return res.json({ ok: true, needsRestart: true, ...result });
+  } catch (err) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+app.post(
+  '/api/app-update/apply-zip',
+  express.raw({ type: ['application/zip', 'application/octet-stream'], limit: '60mb' }),
+  async (req, res) => {
+    if (!isLocalhostRequest(req) || process.env.DISABLE_HMR === 'true') {
+      return res.status(403).json({
+        error: 'In-place updates only run on your local desktop installation (localhost).',
+      });
+    }
+    try {
+      const bodyBuf = Buffer.isBuffer(req.body) ? req.body : Buffer.from(req.body || '');
+      const overrideHash =
+        typeof req.query.hash === 'string' && req.query.hash.trim()
+          ? req.query.hash.trim()
+          : undefined;
+      const result = await applyUpdateZipBuffer(bodyBuf, overrideHash);
+      return res.json({ ok: true, needsRestart: true, ...result });
+    } catch (err) {
+      return res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+);
+
+app.post('/api/app-update/restart', (req, res) => {
+  if (!isLocalhostRequest(req) || process.env.DISABLE_HMR === 'true') {
+    return res.status(403).json({ error: 'Restart only available on localhost desktop.' });
+  }
+  res.json({ ok: true });
+  setTimeout(() => {
+    process.exit(42);
+  }, 250);
 });
 
 async function startServer() {

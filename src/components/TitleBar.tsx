@@ -1,15 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
+  ArrowUpCircle,
+  Cast,
   Check,
   ChevronLeft,
   ChevronRight,
   Copy,
-  Download,
   Home,
   Keyboard,
   LayoutGrid,
-  Loader2,
   LogIn,
   LogOut,
   Maximize2,
@@ -30,7 +30,6 @@ import {
   isValidHexColor,
   normalizeHexColor,
 } from '../utils/accentColor';
-import { downloadProjectZip } from '../utils/downloadZip';
 import { Tooltip } from './Tooltip';
 
 interface TitleBarProps {
@@ -71,6 +70,9 @@ interface TitleBarProps {
   onSignOut: () => void;
   discordRpcStatus: 'disabled' | 'needs_client_id' | 'waiting_for_discord' | 'connecting' | 'connected' | 'error';
   onOpenDiscordRpc: () => void;
+  onOpenStreamOverlay: () => void;
+  hasUpdateAvailable?: boolean;
+  onOpenUpdater: () => void;
 }
 
 export function TitleBar({
@@ -111,13 +113,15 @@ export function TitleBar({
   onSignOut,
   discordRpcStatus,
   onOpenDiscordRpc,
+  onOpenStreamOverlay,
+  hasUpdateAvailable = false,
+  onOpenUpdater,
 }: TitleBarProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [accountOpen, setAccountOpen] = useState(false);
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   const [avatarFailed, setAvatarFailed] = useState(false);
   const [handleInput, setHandleInput] = useState('');
-  const [zipState, setZipState] = useState<'idle' | 'loading' | 'done'>('idle');
   const accountRef = useRef<HTMLDivElement>(null);
   const appearanceRef = useRef<HTMLDivElement>(null);
   const colorInputRef = useRef<HTMLInputElement>(null);
@@ -220,18 +224,6 @@ export function TitleBar({
       }
     } else {
       colorInputRef.current?.click();
-    }
-  };
-
-  const handleDownloadZip = async () => {
-    if (zipState === 'loading') return;
-    setZipState('loading');
-    try {
-      await downloadProjectZip();
-      setZipState('done');
-      setTimeout(() => setZipState('idle'), 3000);
-    } catch {
-      setZipState('idle');
     }
   };
 
@@ -400,20 +392,19 @@ export function TitleBar({
 
       {/* Right: Utility Actions, Profile Circle & Window Controls */}
       <div className="flex items-center gap-1 shrink-0 app-no-drag">
-        <Tooltip content="Download Project ZIP" side="bottom">
+        <Tooltip
+          content={hasUpdateAvailable ? 'Update Available — Click to Install' : 'Desktop Auto-Updater'}
+          side="bottom"
+        >
           <button
             type="button"
-            onClick={handleDownloadZip}
-            disabled={zipState === 'loading'}
-            aria-label="Download project files"
-            className="w-8 h-8 flex items-center justify-center rounded-full text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10 active:scale-95 disabled:opacity-50 transition-all duration-150"
+            onClick={onOpenUpdater}
+            aria-label="Desktop Auto-Updater"
+            className="relative w-8 h-8 flex items-center justify-center rounded-full text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10 active:scale-95 transition-all duration-150"
           >
-            {zipState === 'loading' ? (
-              <Loader2 size={15} className="animate-spin" />
-            ) : zipState === 'done' ? (
-              <Check size={15} className="text-emerald-500" />
-            ) : (
-              <Download size={15} />
+            <ArrowUpCircle size={15} />
+            {hasUpdateAvailable && (
+              <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-rose-500 ring-2 ring-white dark:ring-black animate-pulse" />
             )}
           </button>
         </Tooltip>
@@ -439,6 +430,17 @@ export function TitleBar({
                 }`}
               />
             )}
+          </button>
+        </Tooltip>
+
+        <Tooltip content="Streamlabs / OBS Browser Source" side="bottom">
+          <button
+            type="button"
+            onClick={onOpenStreamOverlay}
+            aria-label="Streamlabs and OBS Browser Source"
+            className="w-8 h-8 flex items-center justify-center rounded-full text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10 active:scale-95 transition-all duration-150"
+          >
+            <Cast size={15} />
           </button>
         </Tooltip>
 

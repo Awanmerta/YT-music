@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { AudioLines, Disc3, Play, RefreshCw, Trash2, Youtube } from 'lucide-react';
+import { AudioLines, Captions, Disc3, Play, RefreshCw, Trash2, Youtube } from 'lucide-react';
 import { audioEngine } from '../audio/audioEngine';
 import { formatTime } from '../data/catalog';
 import { NowPlayingTab, Track } from '../types/music';
@@ -28,6 +28,8 @@ interface NowPlayingViewProps {
   onRemoveFromAutoplay: (trackId: string) => void;
   onSeek: (time: number) => void;
   onRetryLyrics?: () => void;
+  isLyricsOverlayOpen?: boolean;
+  onToggleLyricsOverlay?: () => void;
   onOpenTrackContextMenu?: (track: Track, x: number, y: number) => void;
   onClose: () => void;
 }
@@ -55,6 +57,8 @@ export function NowPlayingView({
   onRemoveFromAutoplay,
   onSeek,
   onRetryLyrics,
+  isLyricsOverlayOpen,
+  onToggleLyricsOverlay,
   onOpenTrackContextMenu,
 }: NowPlayingViewProps) {
   const [mediaMode, setMediaMode] = useState<'artwork' | 'visualizer'>('artwork');
@@ -251,6 +255,20 @@ export function NowPlayingView({
               {tab.label}
             </button>
           ))}
+          {onToggleLyricsOverlay && (
+            <button
+              type="button"
+              onClick={onToggleLyricsOverlay}
+              className={`ml-auto mb-2 flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                isLyricsOverlayOpen
+                  ? 'bg-rose-600 text-white'
+                  : 'text-zinc-600 dark:text-zinc-300 bg-black/[0.05] dark:bg-white/[0.08] hover:bg-black/[0.1] dark:hover:bg-white/[0.14]'
+              }`}
+            >
+              <Captions size={13} />
+              <span>{isLyricsOverlayOpen ? 'Close Floating Lyrics' : 'Pop out Lyrics'}</span>
+            </button>
+          )}
         </div>
 
         <div className="flex-1 overflow-y-auto pt-4 pr-1 space-y-1">

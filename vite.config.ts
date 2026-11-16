@@ -1,11 +1,55 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
-import path from 'path';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
-export default defineConfig(() => {
+function computeClientBuildInfo() {
+  const root = __dirname;
+  const hash = crypto.createHash('sha256');
+  let fileCount = 0;
+  let version = '0.0.0';
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+    if (typeof pkg.version === 'string') version = pkg.version;
+  } catch {
+    // ignore
+  }
+  const walk = (rel: string) => {
+    const abs = path.join(root, rel);
+    if (!fs.existsSync(abs)) return;
+    const stat = fs.statSync(abs);
+    if (stat.isDirectory()) {
+      for (const name of fs.readdirSync(abs).sort()) {
+        if (name === 'node_modules' || name === '.git' || name === 'dist' || name === 'dev-dist') continue;
+        walk(rel ? `${rel}/${name}` : name);
+      }
+    } else if (stat.isFile()) {
+      fileCount++;
+      hash.update(rel);
+      hash.update(fs.readFileSync(abs));
+    }
+  };
+  for (const entry of ['src', 'electron', 'server.ts', 'package.json', 'index.html', 'vite.config.ts']) {
+    walk(entry);
+  }
   return {
+    version,
+    buildHash: hash.digest('hex').slice(0, 12),
+    fileCount,
+  };
+}
+
+export default defineConfig(() => {
+  const buildInfo = computeClientBuildInfo();
+  return {
+    define: {
+      __APP_VERSION__: JSON.stringify(buildInfo.version),
+      __APP_BUILD_HASH__: JSON.stringify(buildInfo.buildHash),
+      __APP_FILE_COUNT__: JSON.stringify(buildInfo.fileCount),
+    },
     plugins: [
       react(),
       tailwindcss(),

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, session, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, net, screen, session, shell } = require('electron');
 const { spawn, execFile } = require('child_process');
 const fs = require('fs');
 const http = require('http');
@@ -196,6 +196,10 @@ function attachWindowHandlers(win) {
   });
 }
 
+let mainWin = null;
+let lyricsWin = null;
+let lastLyricsPayload = null;
+
 function createWindow() {
   const iconPath =
     process.platform === 'win32'
@@ -229,13 +233,141 @@ function createWindow() {
     },
   });
 
+  mainWin = win;
+  win.on('closed', () => {
+    if (mainWin === win) mainWin = null;
+    if (lyricsWin && !lyricsWin.isDestroyed()) {
+      lyricsWin.close();
+    }
+  });
+
   attachWindowHandlers(win);
   win.loadURL(APP_URL);
 }
 
+function resolveLyricsOverlayUrl() {
+  let base = APP_URL;
+  if (mainWin && !mainWin.isDestroyed()) {
+    const currentUrl = mainWin.webContents.getURL();
+    if (currentUrl && /^https?:\/\//i.test(currentUrl)) {
+      base = currentUrl;
+    }
+  }
+  try {
+    const url = new URL(base);
+    url.searchParams.set('mode', 'lyrics-overlay');
+    return url.toString();
+  } catch {
+    const sep = APP_URL.includes('?') ? '&' : '?';
+    return `${APP_URL}${sep}mode=lyrics-overlay`;
+  }
+}
+
+function createOrFocusLyricsWindow() {
+  if (lyricsWin && !lyricsWin.isDestroyed()) {
+    if (lyricsWin.isMinimized()) lyricsWin.restore();
+    lyricsWin.show();
+    lyricsWin.moveTop();
+    try {
+      lyricsWin.setAlwaysOnTop(true, 'screen-saver');
+    } catch {
+      lyricsWin.setAlwaysOnTop(true);
+    }
+    if (lastLyricsPayload) {
+      lyricsWin.webContents.send('ytm:lyrics-state', lastLyricsPayload);
+    }
+    return lyricsWin;
+  }
+
+  const width = 540;
+  const height = 240;
+  let x;
+  let y;
+
+  try {
+    if (mainWin && !mainWin.isDestroyed()) {
+      const bounds = mainWin.getBounds();
+      const display = screen.getDisplayMatching(bounds);
+      const area = display.workArea;
+      x = Math.round(bounds.x + (bounds.width - width) / 2);
+      y = Math.round(bounds.y + bounds.height - height - 110);
+      x = Math.max(area.x + 12, Math.min(area.x + area.width - width - 12, x));
+      y = Math.max(area.y + 12, Math.min(area.y + area.height - height - 12, y));
+    }
+  } catch {
+    // fallback to OS default placement
+  }
+
+  const win = new BrowserWindow({
+    width,
+    height,
+    ...(typeof x === 'number' && typeof y === 'number' ? { x, y } : {}),
+    minWidth: 300,
+    minHeight: 120,
+    frame: false,
+    transparent: true,
+    alwaysOnTop: true,
+    hasShadow: false,
+    resizable: true,
+    skipTaskbar: false,
+    autoHideMenuBar: true,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      nodeIntegration: false,
+      contextIsolation: true,
+    },
+  });
+
+  lyricsWin = win;
+
+  const revealWindow = () => {
+    if (win.isDestroyed()) return;
+    if (!win.isVisible()) {
+      win.show();
+    }
+    win.moveTop();
+    try {
+      win.setAlwaysOnTop(true, 'screen-saver');
+      win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    } catch {
+      try {
+        win.setAlwaysOnTop(true);
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  win.once('ready-to-show', revealWindow);
+  const revealFallbackTimer = setTimeout(revealWindow, 1200);
+
+  win.webContents.on('did-finish-load', () => {
+    revealWindow();
+    if (lastLyricsPayload && !win.isDestroyed()) {
+      win.webContents.send('ytm:lyrics-state', lastLyricsPayload);
+    }
+    if (mainWin && !mainWin.isDestroyed()) {
+      mainWin.webContents.send('ytm:lyrics-action', { type: 'request-sync' });
+    }
+  });
+
+  win.on('closed', () => {
+    clearTimeout(revealFallbackTimer);
+    if (lyricsWin === win) lyricsWin = null;
+    if (mainWin && !mainWin.isDestroyed()) {
+      mainWin.webContents.send('ytm:lyrics-closed');
+    }
+  });
+
+  attachWindowHandlers(win);
+  win.loadURL(resolveLyricsOverlayUrl());
+  return win;
+}
+
 ipcMain.on('ytm:set-theme', (event, theme) => {
   const win = BrowserWindow.fromWebContents(event.sender);
-  if (!win || win.isDestroyed()) return;
+  if (!win || win.isDestroyed() || win === lyricsWin) return;
   const isLight = theme === 'light';
   const bg = isLight ? '#eff0f3' : '#000000';
   try {
@@ -254,6 +386,194 @@ ipcMain.on('ytm:set-theme', (event, theme) => {
       // ignore
     }
   }
+});
+
+ipcMain.on('ytm:open-lyrics-overlay', () => {
+  createOrFocusLyricsWindow();
+});
+
+ipcMain.on('ytm:close-lyrics-overlay', () => {
+  if (lyricsWin && !lyricsWin.isDestroyed()) {
+    lyricsWin.close();
+  }
+});
+
+ipcMain.on('ytm:set-lyrics-locked', (_event, locked) => {
+  if (!lyricsWin || lyricsWin.isDestroyed()) return;
+  try {
+    lyricsWin.setIgnoreMouseEvents(Boolean(locked), { forward: true });
+    lyricsWin.setAlwaysOnTop(true, 'screen-saver');
+  } catch {
+    // ignore
+  }
+});
+
+ipcMain.on('ytm:set-lyrics-interactive', (_event, interactive) => {
+  if (!lyricsWin || lyricsWin.isDestroyed()) return;
+  try {
+    lyricsWin.setIgnoreMouseEvents(!interactive, { forward: true });
+  } catch {
+    // ignore
+  }
+});
+
+ipcMain.on('ytm:lyrics-state', (_event, payload) => {
+  lastLyricsPayload = payload;
+  if (lyricsWin && !lyricsWin.isDestroyed()) {
+    lyricsWin.webContents.send('ytm:lyrics-state', payload);
+  }
+});
+
+ipcMain.on('ytm:lyrics-action', (_event, action) => {
+  if (mainWin && !mainWin.isDestroyed()) {
+    mainWin.webContents.send('ytm:lyrics-action', action);
+  }
+});
+
+async function sessionFetch(targetUrl, options = {}) {
+  if (net && typeof net.fetch === 'function') {
+    return net.fetch(targetUrl, {
+      ...options,
+      session: session.defaultSession,
+      credentials: 'include',
+    });
+  }
+  return fetch(targetUrl, options);
+}
+
+ipcMain.handle('ytm:check-remote-update', async (_event, sourceUrl) => {
+  try {
+    const cleanUrl = String(sourceUrl || '').trim().replace(/\/+$/, '');
+    if (!/^https?:\/\//i.test(cleanUrl)) {
+      return { status: 'error', error: 'Invalid update source URL' };
+    }
+    const res = await sessionFetch(`${cleanUrl}/api/app-update/manifest`, {
+      method: 'GET',
+      redirect: 'manual',
+      headers: { Accept: 'application/json' },
+    });
+    if ((res.status >= 300 && res.status < 400) || res.status === 401 || res.status === 403) {
+      return { status: 'auth-required', authUrl: cleanUrl };
+    }
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) {
+      return { status: 'auth-required', authUrl: cleanUrl };
+    }
+    const manifest = await res.json();
+    return { status: 'ok', manifest };
+  } catch (err) {
+    return { status: 'error', error: err instanceof Error ? err.message : String(err) };
+  }
+});
+
+ipcMain.handle('ytm:open-update-auth', async (_event, sourceUrl) => {
+  const cleanUrl = String(sourceUrl || '').trim().replace(/\/+$/, '');
+  if (!/^https?:\/\//i.test(cleanUrl)) {
+    return { ok: false, error: 'Invalid source URL' };
+  }
+  const targetOrigin = new URL(cleanUrl).origin;
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const authWin = new BrowserWindow({
+      width: 520,
+      height: 680,
+      parent: mainWin && !mainWin.isDestroyed() ? mainWin : undefined,
+      modal: false,
+      title: 'Sign in to Update Source',
+      autoHideMenuBar: true,
+      backgroundColor: '#121216',
+      webPreferences: {
+        nodeIntegration: false,
+        contextIsolation: true,
+      },
+    });
+    attachWindowHandlers(authWin);
+
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      if (!authWin.isDestroyed()) authWin.close();
+      resolve({ ok });
+    };
+
+    authWin.webContents.on('did-finish-load', async () => {
+      try {
+        const current = authWin.webContents.getURL();
+        if (current.startsWith(targetOrigin)) {
+          const check = await sessionFetch(`${cleanUrl}/api/app-update/manifest`, {
+            redirect: 'manual',
+            headers: { Accept: 'application/json' },
+          });
+          const ct = check.headers.get('content-type') || '';
+          if (check.ok && ct.includes('application/json')) {
+            finish(true);
+          }
+        }
+      } catch {
+        // wait for user sign-in navigation
+      }
+    });
+
+    authWin.on('closed', () => {
+      if (!settled) {
+        settled = true;
+        resolve({ ok: true });
+      }
+    });
+
+    authWin.loadURL(`${cleanUrl}/api/app-update/manifest`);
+  });
+});
+
+ipcMain.handle('ytm:download-and-apply-update', async (_event, payload) => {
+  try {
+    const cleanUrl = String((payload && payload.sourceUrl) || '').trim().replace(/\/+$/, '');
+    const remoteHash = payload && typeof payload.remoteHash === 'string' ? payload.remoteHash : '';
+    if (!/^https?:\/\//i.test(cleanUrl)) {
+      return { ok: false, error: 'Invalid update source URL' };
+    }
+
+    const zipRes = await sessionFetch(`${cleanUrl}/api/download-project`, {
+      method: 'GET',
+      redirect: 'manual',
+    });
+    if ((zipRes.status >= 300 && zipRes.status < 400) || zipRes.status === 401 || zipRes.status === 403) {
+      return { ok: false, authRequired: true, authUrl: cleanUrl };
+    }
+    if (!zipRes.ok) {
+      return { ok: false, error: `Download failed (HTTP ${zipRes.status})` };
+    }
+
+    const arrayBuf = await zipRes.arrayBuffer();
+    const buf = Buffer.from(arrayBuf);
+    if (buf.length < 4 || buf.readUInt32LE(0) !== 0x04034b50) {
+      return { ok: false, authRequired: true, authUrl: cleanUrl };
+    }
+
+    const hashQuery = remoteHash ? `?hash=${encodeURIComponent(remoteHash)}` : '';
+    const applyRes = await fetch(`http://127.0.0.1:${PORT}/api/app-update/apply-zip${hashQuery}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/zip' },
+      body: buf,
+    });
+    const applyData = await applyRes.json();
+    if (!applyRes.ok) {
+      return { ok: false, error: applyData.error || 'Failed to apply update' };
+    }
+    return applyData;
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+});
+
+ipcMain.on('ytm:relaunch-app', () => {
+  if (lyricsWin && !lyricsWin.isDestroyed()) {
+    lyricsWin.close();
+  }
+  stopBackend();
+  app.relaunch();
+  app.exit(0);
 });
 
 app.on('browser-window-created', (_event, win) => {
