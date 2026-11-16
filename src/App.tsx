@@ -2041,8 +2041,26 @@ export default function App() {
   );
 
   const handleRestartAfterUpdate = useCallback(async () => {
-    if (window.ytmDesktop?.relaunchApp) {
+    if (typeof window.ytmDesktop?.relaunchApp === 'function') {
       window.ytmDesktop.relaunchApp();
+      setTimeout(() => {
+        try {
+          window.close();
+        } catch {
+          // ignore
+        }
+      }, 2000);
+      return;
+    }
+    if (window.ytmDesktop?.isElectron) {
+      showToast('Update applied — closing window. Reopen YT Music to launch the new version.');
+      setTimeout(() => {
+        try {
+          window.close();
+        } catch {
+          // ignore
+        }
+      }, 400);
       return;
     }
     try {
@@ -2050,10 +2068,21 @@ export default function App() {
     } catch {
       // expected as process exits
     }
-    setTimeout(() => {
-      window.location.reload();
-    }, 2500);
-  }, []);
+    // Poll /api/health until the restarted server is back up before reloading (prevents blank page)
+    for (let i = 0; i < 30; i++) {
+      await new Promise((r) => setTimeout(r, 500));
+      try {
+        const check = await fetch('/api/health', { cache: 'no-store' });
+        if (check.ok) {
+          window.location.reload();
+          return;
+        }
+      } catch {
+        // still restarting
+      }
+    }
+    window.location.reload();
+  }, [showToast]);
 
   const startupUpdateCheckedRef = useRef(false);
   useEffect(() => {

@@ -2096,6 +2096,14 @@ app.get('/api/app-update/config', (req, res) => {
   });
 });
 
+function normalizeUpdateSourceUrl(rawUrl: string): string {
+  let clean = rawUrl.trim().replace(/\/+$/, '');
+  if (/^http:\/\/[^/]+\.run\.app(?:\/|$)/i.test(clean)) {
+    clean = clean.replace(/^http:\/\//i, 'https://');
+  }
+  return clean;
+}
+
 app.post('/api/app-update/config', (req, res) => {
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Partial<UpdaterConfig> & {
     clearToken?: boolean;
@@ -2103,7 +2111,7 @@ app.post('/api/app-update/config', (req, res) => {
   const current = loadUpdaterConfig();
   const nextSource =
     typeof body.sourceUrl === 'string' && body.sourceUrl.trim()
-      ? body.sourceUrl.trim().replace(/\/+$/, '')
+      ? normalizeUpdateSourceUrl(body.sourceUrl)
       : current.sourceUrl;
 
   const next: UpdaterConfig = {
@@ -2131,8 +2139,8 @@ app.get('/api/app-update/check', async (req, res) => {
   const cfg = loadUpdaterConfig();
   const sourceUrl =
     typeof req.query.sourceUrl === 'string' && req.query.sourceUrl.trim()
-      ? req.query.sourceUrl.trim().replace(/\/+$/, '')
-      : cfg.sourceUrl;
+      ? normalizeUpdateSourceUrl(req.query.sourceUrl)
+      : normalizeUpdateSourceUrl(cfg.sourceUrl);
   const local = computeLocalBuildManifest();
   const installedHash = cfg.installedHash || local.buildHash;
 
@@ -2277,8 +2285,8 @@ app.post('/api/app-update/install', async (req, res) => {
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as { sourceUrl?: string };
   const sourceUrl =
     typeof body.sourceUrl === 'string' && body.sourceUrl.trim()
-      ? body.sourceUrl.trim().replace(/\/+$/, '')
-      : cfg.sourceUrl;
+      ? normalizeUpdateSourceUrl(body.sourceUrl)
+      : normalizeUpdateSourceUrl(cfg.sourceUrl);
 
   const gh = parseGitHubRepoUrl(sourceUrl);
   try {

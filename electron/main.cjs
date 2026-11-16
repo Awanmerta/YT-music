@@ -159,6 +159,59 @@ function stopBackend() {
   }
 }
 
+async function stopBackendAsync() {
+  if (serverProc && serverProc.pid) {
+    const pid = serverProc.pid;
+    serverProc = null;
+    await new Promise((resolve) => {
+      if (process.platform === 'win32') {
+        const taskkill = path.join(
+          process.env.SystemRoot || 'C:\\Windows',
+          'System32',
+          'taskkill.exe'
+        );
+        execFile(taskkill, ['/pid', String(pid), '/T', '/F'], () => resolve());
+      } else {
+        try {
+          process.kill(pid, 'SIGTERM');
+        } catch {
+          // ignore
+        }
+        resolve();
+      }
+    });
+  } else if (await checkHealth()) {
+    // External server.ts (e.g. from terminal/previous session) holds port 3000 — ask it to exit before relaunching
+    try {
+      await new Promise((resolve) => {
+        const req = http.request(
+          `http://127.0.0.1:${PORT}/api/app-update/restart`,
+          { method: 'POST', timeout: 800 },
+          (res) => {
+            res.resume();
+            resolve();
+          }
+        );
+        req.on('error', () => resolve());
+        req.on('timeout', () => {
+          req.destroy();
+          resolve();
+        });
+        req.end();
+      });
+    } catch {
+      // ignore
+    }
+  }
+
+  // Wait until port 3000 stops responding so relaunched instance won't race a dying server
+  const deadline = Date.now() + 2500;
+  while (Date.now() < deadline) {
+    if (!(await checkHealth())) break;
+    await new Promise((r) => setTimeout(r, 150));
+  }
+}
+
 function isAuthOrAppUrl(url) {
   if (!url || url === 'about:blank') return true;
   return (
@@ -199,6 +252,7 @@ function attachWindowHandlers(win) {
 let mainWin = null;
 let lyricsWin = null;
 let lastLyricsPayload = null;
+let isRelaunching = false;
 
 function createWindow() {
   const iconPath =
@@ -239,6 +293,24 @@ function createWindow() {
     if (lyricsWin && !lyricsWin.isDestroyed()) {
       lyricsWin.close();
     }
+  });
+
+  let loadRetries = 0;
+  win.webContents.on('did-fail-load', async (_event, errorCode, _errorDesc, validatedURL, isMainFrame) => {
+    if (!isMainFrame || errorCode === -3 || win.isDestroyed()) return;
+    if (!validatedURL || !validatedURL.startsWith(APP_URL)) return;
+    if (loadRetries >= 15) return;
+    loadRetries += 1;
+    await new Promise((r) => setTimeout(r, 600));
+    if (win.isDestroyed()) return;
+    await ensureBackendRunning();
+    if (!win.isDestroyed()) {
+      win.loadURL(APP_URL);
+    }
+  });
+
+  win.webContents.on('did-finish-load', () => {
+    loadRetries = 0;
   });
 
   attachWindowHandlers(win);
@@ -430,44 +502,60 @@ ipcMain.on('ytm:lyrics-action', (_event, action) => {
   }
 });
 
+function normalizeUpdateSourceUrl(rawUrl) {
+  let clean = String(rawUrl || '').trim().replace(/\/+$/, '');
+  if (/^http:\/\/[^/]+\.run\.app(?:\/|$)/i.test(clean)) {
+    clean = clean.replace(/^http:\/\//i, 'https://');
+  }
+  return clean;
+}
+
 async function sessionFetch(targetUrl, options = {}) {
   if (net && typeof net.fetch === 'function') {
     return net.fetch(targetUrl, {
       ...options,
+      redirect: options.redirect || 'follow',
       session: session.defaultSession,
       credentials: 'include',
     });
   }
-  return fetch(targetUrl, options);
+  return fetch(targetUrl, { ...options, redirect: options.redirect || 'follow' });
 }
 
 ipcMain.handle('ytm:check-remote-update', async (_event, sourceUrl) => {
+  const cleanUrl = normalizeUpdateSourceUrl(sourceUrl);
   try {
-    const cleanUrl = String(sourceUrl || '').trim().replace(/\/+$/, '');
     if (!/^https?:\/\//i.test(cleanUrl)) {
       return { status: 'error', error: 'Invalid update source URL' };
     }
     const res = await sessionFetch(`${cleanUrl}/api/app-update/manifest`, {
       method: 'GET',
-      redirect: 'manual',
+      redirect: 'follow',
       headers: { Accept: 'application/json' },
     });
-    if ((res.status >= 300 && res.status < 400) || res.status === 401 || res.status === 403) {
+    if (res.status === 401 || res.status === 403 || res.status === 407) {
       return { status: 'auth-required', authUrl: cleanUrl };
     }
-    const contentType = res.headers.get('content-type') || '';
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
     if (!contentType.includes('application/json')) {
       return { status: 'auth-required', authUrl: cleanUrl };
     }
     const manifest = await res.json();
+    if (!manifest || typeof manifest.buildHash !== 'string') {
+      return { status: 'auth-required', authUrl: cleanUrl };
+    }
     return { status: 'ok', manifest };
   } catch (err) {
-    return { status: 'error', error: err instanceof Error ? err.message : String(err) };
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/redirect/i.test(msg)) {
+      return { status: 'auth-required', authUrl: cleanUrl };
+    }
+    return { status: 'error', error: msg };
   }
 });
 
 ipcMain.handle('ytm:open-update-auth', async (_event, sourceUrl) => {
-  const cleanUrl = String(sourceUrl || '').trim().replace(/\/+$/, '');
+  const cleanUrl = normalizeUpdateSourceUrl(sourceUrl);
   if (!/^https?:\/\//i.test(cleanUrl)) {
     return { ok: false, error: 'Invalid source URL' };
   }
@@ -502,10 +590,10 @@ ipcMain.handle('ytm:open-update-auth', async (_event, sourceUrl) => {
         const current = authWin.webContents.getURL();
         if (current.startsWith(targetOrigin)) {
           const check = await sessionFetch(`${cleanUrl}/api/app-update/manifest`, {
-            redirect: 'manual',
+            redirect: 'follow',
             headers: { Accept: 'application/json' },
           });
-          const ct = check.headers.get('content-type') || '';
+          const ct = (check.headers.get('content-type') || '').toLowerCase();
           if (check.ok && ct.includes('application/json')) {
             finish(true);
           }
@@ -527,8 +615,8 @@ ipcMain.handle('ytm:open-update-auth', async (_event, sourceUrl) => {
 });
 
 ipcMain.handle('ytm:download-and-apply-update', async (_event, payload) => {
+  const cleanUrl = normalizeUpdateSourceUrl(payload && payload.sourceUrl);
   try {
-    const cleanUrl = String((payload && payload.sourceUrl) || '').trim().replace(/\/+$/, '');
     const remoteHash = payload && typeof payload.remoteHash === 'string' ? payload.remoteHash : '';
     if (!/^https?:\/\//i.test(cleanUrl)) {
       return { ok: false, error: 'Invalid update source URL' };
@@ -536,9 +624,9 @@ ipcMain.handle('ytm:download-and-apply-update', async (_event, payload) => {
 
     const zipRes = await sessionFetch(`${cleanUrl}/api/download-project`, {
       method: 'GET',
-      redirect: 'manual',
+      redirect: 'follow',
     });
-    if ((zipRes.status >= 300 && zipRes.status < 400) || zipRes.status === 401 || zipRes.status === 403) {
+    if (zipRes.status === 401 || zipRes.status === 403 || zipRes.status === 407) {
       return { ok: false, authRequired: true, authUrl: cleanUrl };
     }
     if (!zipRes.ok) {
@@ -563,15 +651,27 @@ ipcMain.handle('ytm:download-and-apply-update', async (_event, payload) => {
     }
     return applyData;
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/redirect/i.test(msg)) {
+      return { ok: false, authRequired: true, authUrl: cleanUrl };
+    }
+    return { ok: false, error: msg };
   }
 });
 
-ipcMain.on('ytm:relaunch-app', () => {
+ipcMain.on('ytm:relaunch-app', async () => {
+  if (isRelaunching) return;
+  isRelaunching = true;
   if (lyricsWin && !lyricsWin.isDestroyed()) {
-    lyricsWin.close();
+    lyricsWin.destroy();
+    lyricsWin = null;
   }
-  stopBackend();
+  if (mainWin && !mainWin.isDestroyed()) {
+    mainWin.hide();
+    mainWin.destroy();
+    mainWin = null;
+  }
+  await stopBackendAsync();
   app.relaunch();
   app.exit(0);
 });
@@ -598,6 +698,7 @@ app.on('before-quit', () => {
 });
 
 app.on('window-all-closed', () => {
+  if (isRelaunching) return;
   stopBackend();
   if (process.platform !== 'darwin') app.quit();
 });
