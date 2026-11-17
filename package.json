@@ -3,12 +3,15 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
+  "main": "electron/main.cjs",
   "scripts": {
     "dev": "tsx server.ts",
     "build": "vite build",
+    "build:server": "esbuild server.ts --bundle --platform=node --format=cjs --outfile=dist-server/server.cjs --external:vite",
+    "build:portable": "npm run build && npm run build:server && electron-builder --win portable",
     "start": "node server.ts",
     "preview": "vite preview",
-    "clean": "rm -rf dist server.js",
+    "clean": "rm -rf dist dist-server dist-exe server.js",
     "lint": "tsc --noEmit"
   },
   "dependencies": {
@@ -38,5 +41,37 @@
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",
     "@types/express": "^4.17.21"
+  },
+  "build": {
+    "appId": "com.ytmusic.windows11",
+    "productName": "YT Music for Windows 11",
+    "asar": false,
+    "directories": {
+      "output": "dist-exe"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-server/**/*",
+      "electron/**/*",
+      "public/icon.ico",
+      "public/pwa-192x192.png",
+      "public/pwa-512x512.png",
+      "package.json",
+      "!**/*.map"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "public/icon.ico"
+    },
+    "portable": {
+      "artifactName": "YT-Music-Windows11-Portable.exe"
+    }
   }
 }

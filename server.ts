@@ -8,8 +8,20 @@ import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import YTMusic from 'ytmusic-api';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+const __currentFilename =
+  typeof __filename === 'string'
+    ? __filename
+    : import.meta?.url
+    ? fileURLToPath(import.meta.url)
+    : path.resolve(process.cwd(), 'server.ts');
+const __currentDirname =
+  typeof __dirname === 'string' ? __dirname : path.dirname(__currentFilename);
+const APP_ROOT =
+  process.env.YTM_APP_ROOT?.trim() ||
+  (fs.existsSync(path.join(__currentDirname, 'package.json'))
+    ? __currentDirname
+    : path.resolve(__currentDirname, '..'));
+const DATA_DIR = process.env.YTM_DATA_DIR?.trim() || APP_ROOT;
 
 const PORT = Number(process.env.PORT) || 3000;
 const app = express();
@@ -1035,19 +1047,20 @@ function collectCoreProjectEntries(): Array<{ name: string; data: Buffer }> {
     'eslint.config.mjs',
   ];
   for (const file of rootFiles) {
-    const full = path.join(__dirname, file);
+    const full = path.join(APP_ROOT, file);
     if (fs.existsSync(full)) {
       entries.push({ name: `yt-music-windows11/${file}`, data: fs.readFileSync(full) });
     }
   }
-  collectProjectFiles(path.join(__dirname, 'src'), 'src', entries);
-  collectProjectFiles(path.join(__dirname, 'public'), 'public', entries);
-  collectProjectFiles(path.join(__dirname, 'electron'), 'electron', entries);
+  collectProjectFiles(path.join(APP_ROOT, 'src'), 'src', entries);
+  collectProjectFiles(path.join(APP_ROOT, 'public'), 'public', entries);
+  collectProjectFiles(path.join(APP_ROOT, 'electron'), 'electron', entries);
+  collectProjectFiles(path.join(APP_ROOT, '.github'), '.github', entries);
   return entries;
 }
 
 const LOCKED_UPDATE_SOURCE_URL = 'https://github.com/Awaaninajaawang/YT-music';
-const UPDATER_CONFIG_PATH = path.join(__dirname, '.ytm-updater.json');
+const UPDATER_CONFIG_PATH = path.join(DATA_DIR, '.ytm-updater.json');
 
 interface UpdaterConfig {
   sourceUrl: string;
@@ -1070,7 +1083,7 @@ let cachedManifest: { value: BuildManifest; expiresAt: number } | null = null;
 
 function readPackageDepsHash(pkgRaw?: string): { version: string; dependenciesHash: string } {
   try {
-    const raw = pkgRaw ?? fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8');
+    const raw = pkgRaw ?? fs.readFileSync(path.join(APP_ROOT, 'package.json'), 'utf8');
     const parsed = JSON.parse(raw) as {
       version?: string;
       dependencies?: Record<string, string>;
@@ -1280,6 +1293,44 @@ app.get('/api/download-project', (_req, res) => {
       data: Buffer.from(shortcutBatContent, 'utf8'),
     });
 
+    const buildExeBatContent = [
+      ...nodeBootstrapLines,
+      'title Build YT Music Portable (.exe)',
+      'if exist "node_modules\\ytmusic-api" goto :install_builder',
+      'echo Installing app dependencies...',
+      'call npm install --legacy-peer-deps',
+      'if %errorlevel% neq 0 goto :failed',
+      ':install_builder',
+      'if exist "node_modules\\electron-builder" if exist "node_modules\\electron" goto :build_exe',
+      'echo Installing Electron and electron-builder...',
+      'call npm install --no-save --legacy-peer-deps electron electron-builder',
+      'if %errorlevel% neq 0 goto :failed',
+      ':build_exe',
+      'echo Building frontend and backend bundle...',
+      'call npm run build',
+      'if %errorlevel% neq 0 goto :failed',
+      'call npm run build:server',
+      'if %errorlevel% neq 0 goto :failed',
+      'echo Packaging standalone Portable .exe (not installer)...',
+      'call npx electron-builder --win portable --publish never',
+      'if %errorlevel% neq 0 goto :failed',
+      'echo.',
+      'echo [OK] Portable EXE siap di: dist-exe\\YT-Music-Windows11-Portable.exe',
+      'if exist "dist-exe" explorer "%~dp0dist-exe"',
+      'pause',
+      'goto :eof',
+      ':failed',
+      'echo.',
+      'echo [!] Gagal membuild Portable EXE. Lihat error di atas.',
+      'pause',
+      'exit /b 1',
+      '',
+    ].join('\r\n');
+    entries.push({
+      name: 'yt-music-windows11/build-portable-exe.bat',
+      data: Buffer.from(buildExeBatContent, 'utf8'),
+    });
+
     const zipBuf = buildZipBuffer(entries);
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('Content-Disposition', 'attachment; filename="yt-music-windows11.zip"');
@@ -1289,10 +1340,118 @@ app.get('/api/download-project', (_req, res) => {
   }
 });
 
+app.get('/api/download-portable-exe', async (_req, res) => {
+  try {
+    const localExePath = path.join(APP_ROOT, 'dist-exe', 'YT-Music-Windows11-Portable.exe');
+    if (fs.existsSync(localExePath)) {
+      const stat = fs.statSync(localExePath);
+      res.setHeader('Content-Type', 'application/vnd.microsoft.portable-executable');
+      res.setHeader(
+        'Content-Disposition',
+        'attachment; filename="YT-Music-Windows11-Portable.exe"'
+      );
+      res.setHeader('Content-Length', String(stat.size));
+      fs.createReadStream(localExePath).pipe(res);
+      return;
+    }
+
+    const gh = parseGitHubRepoUrl(LOCKED_UPDATE_SOURCE_URL);
+    if (!gh) {
+      return res.status(404).json({
+        needsBuild: true,
+        error: 'No portable .exe build source configured.',
+      });
+    }
+
+    const cfg = loadUpdaterConfig();
+    const headers: Record<string, string> = {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'yt-music-windows11-updater',
+    };
+    if (cfg.githubToken) {
+      headers.Authorization = `Bearer ${cfg.githubToken}`;
+    }
+
+    const releasesRes = await fetch(
+      `https://api.github.com/repos/${encodeURIComponent(gh.owner)}/${encodeURIComponent(gh.repo)}/releases?per_page=10`,
+      { headers }
+    );
+    if (!releasesRes.ok) {
+      return res.status(404).json({
+        needsBuild: true,
+        error: cfg.githubToken
+          ? `Could not check GitHub Releases (HTTP ${releasesRes.status}). Sync/push to GitHub to run the "Build Windows Portable (.exe)" workflow, or run build-portable-exe.bat from the .zip on Windows.`
+          : 'No portable .exe release is accessible yet (add a GitHub token if private, or sync/push to GitHub so Actions builds the portable .exe).',
+      });
+    }
+
+    const releases = (await releasesRes.json()) as Array<{
+      assets?: Array<{ name?: string; url?: string; size?: number }>;
+    }>;
+
+    let chosenAsset: { name: string; url: string; size?: number } | null = null;
+    for (const rel of releases) {
+      const assets = Array.isArray(rel.assets) ? rel.assets : [];
+      const exact = assets.find(
+        (a) =>
+          typeof a.name === 'string' &&
+          typeof a.url === 'string' &&
+          a.name.toLowerCase().endsWith('.exe') &&
+          a.name.toLowerCase().includes('portable')
+      );
+      const anyExe =
+        exact ||
+        assets.find(
+          (a) => typeof a.name === 'string' && typeof a.url === 'string' && a.name.toLowerCase().endsWith('.exe')
+        );
+      if (anyExe && anyExe.name && anyExe.url) {
+        chosenAsset = { name: anyExe.name, url: anyExe.url, size: anyExe.size };
+        break;
+      }
+    }
+
+    if (!chosenAsset) {
+      return res.status(404).json({
+        needsBuild: true,
+        error:
+          'No portable .exe has been built on GitHub yet. Sync/push this project to GitHub to run the "Build Windows Portable (.exe)" workflow, or extract the .zip and run build-portable-exe.bat on Windows.',
+      });
+    }
+
+    const assetHeaders: Record<string, string> = {
+      Accept: 'application/octet-stream',
+      'User-Agent': 'yt-music-windows11-updater',
+    };
+    if (cfg.githubToken) {
+      assetHeaders.Authorization = `Bearer ${cfg.githubToken}`;
+    }
+
+    const binRes = await fetch(chosenAsset.url, { headers: assetHeaders, redirect: 'follow' });
+    if (!binRes.ok) {
+      return res.status(502).json({
+        error: `Failed to download portable .exe from GitHub Release (HTTP ${binRes.status}).`,
+      });
+    }
+
+    const buf = Buffer.from(await binRes.arrayBuffer());
+    res.setHeader('Content-Type', 'application/vnd.microsoft.portable-executable');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${chosenAsset.name.replace(/[^A-Za-z0-9._-]/g, '_')}"`
+    );
+    res.setHeader('Content-Length', String(buf.length));
+    res.send(buf);
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to prepare portable .exe download',
+    });
+  }
+});
+
 // Pure-Node Discord Rich Presence IPC Manager ("Amerta's")
 const DISCORD_RPC_TITLE = "Amerta's";
 const DEFAULT_DISCORD_SMALL_IMAGE = 'https://music.youtube.com/img/favicon_144.png';
-const DISCORD_CONFIG_PATH = path.join(__dirname, '.ytm-discord-rpc.json');
+const DISCORD_CONFIG_PATH = path.join(DATA_DIR, '.ytm-discord-rpc.json');
 
 interface DiscordTrackPayload {
   title: string;
@@ -1942,7 +2101,7 @@ function parseZipEntries(zipBuf: Buffer): Array<{ name: string; data: Buffer }> 
   }));
 }
 
-const PROTECTED_UPDATE_PREFIXES = ['node_modules/', '.git/', 'dist/', 'dev-dist/'];
+const PROTECTED_UPDATE_PREFIXES = ['node_modules/', '.git/', 'dist/', 'dev-dist/', 'dist-server/', 'dist-exe/'];
 const PROTECTED_UPDATE_FILES = new Set([
   '.env',
   '.env.local',
@@ -1963,7 +2122,7 @@ function runNpmInstall(): Promise<void> {
       ? ['/c', 'npm', 'install', '--legacy-peer-deps']
       : ['install', '--legacy-peer-deps'];
     const child = spawn(cmd, args, {
-      cwd: __dirname,
+      cwd: APP_ROOT,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     });
@@ -1996,7 +2155,7 @@ async function applyUpdateZipBuffer(
   }
 
   const oldDepsHash = readPackageDepsHash().dependenciesHash;
-  const resolvedRoot = path.resolve(__dirname);
+  const resolvedRoot = path.resolve(APP_ROOT);
   let filesWritten = 0;
 
   for (const entry of entries) {
@@ -2079,6 +2238,7 @@ app.get('/api/app-update/config', (req, res) => {
     local,
     isLocalhost: isLocalhostRequest(req),
     isHostedPreview: process.env.DISABLE_HMR === 'true',
+    isPortableExe: Boolean(process.env.PORTABLE_EXECUTABLE_DIR),
   });
 });
 
@@ -2348,7 +2508,7 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.join(__dirname, 'dist');
+    const distDir = path.join(APP_ROOT, 'dist');
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));

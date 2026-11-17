@@ -7,13 +7,14 @@ import {
   KeyRound,
   Loader2,
   Lock,
+  Package,
   RefreshCw,
   RotateCw,
   ShieldAlert,
   Sparkles,
   X,
 } from 'lucide-react';
-import { downloadProjectZip } from '../utils/downloadZip';
+import { downloadPortableExe, downloadProjectZip } from '../utils/downloadZip';
 
 export const LOCKED_UPDATE_SOURCE_URL = 'https://github.com/Awaaninajaawang/YT-music';
 
@@ -35,6 +36,7 @@ export interface UpdaterConfigResponse {
   local: BuildManifestInfo;
   isLocalhost: boolean;
   isHostedPreview: boolean;
+  isPortableExe?: boolean;
   backendNeedsRestart?: boolean;
 }
 
@@ -94,7 +96,21 @@ export function UpdaterModal({
   const [savingConfig, setSavingConfig] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [downloadingZip, setDownloadingZip] = useState(false);
+  const [downloadingExe, setDownloadingExe] = useState(false);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
   const zipInputRef = useRef<HTMLInputElement>(null);
+
+  const handleDownloadExe = useCallback(async () => {
+    setDownloadingExe(true);
+    setDownloadError(null);
+    try {
+      await downloadPortableExe();
+    } catch (err) {
+      setDownloadError(err instanceof Error ? err.message : 'Failed to download portable .exe');
+    } finally {
+      setDownloadingExe(false);
+    }
+  }, []);
 
   useEffect(() => {
     if (!config) return;
@@ -206,22 +222,42 @@ export function UpdaterModal({
                 ? 'Close any older background node/tsx window on port 3000 or extract the package below once over your folder so in-place patching can write files.'
                 : 'You can test update checks against your GitHub repo here. To apply updates in-place on your PC, download and extract the package once.'}
             </p>
-            <button
-              type="button"
-              disabled={downloadingZip}
-              onClick={async () => {
-                setDownloadingZip(true);
-                try {
-                  await downloadProjectZip();
-                } finally {
-                  setDownloadingZip(false);
-                }
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold transition-colors disabled:opacity-60"
-            >
-              {downloadingZip ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
-              <span>{downloadingZip ? 'Packing .zip...' : 'Download Latest Package (.zip)'}</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={downloadingZip || downloadingExe}
+                onClick={async () => {
+                  setDownloadingZip(true);
+                  setDownloadError(null);
+                  try {
+                    await downloadProjectZip();
+                  } catch (err) {
+                    setDownloadError(err instanceof Error ? err.message : 'Failed to download package .zip');
+                  } finally {
+                    setDownloadingZip(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold transition-colors disabled:opacity-60"
+              >
+                {downloadingZip ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
+                <span>{downloadingZip ? 'Packing .zip...' : 'Download Latest Package (.zip)'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={downloadingExe || downloadingZip}
+                onClick={() => void handleDownloadExe()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 text-amber-900 dark:text-amber-100 text-xs font-semibold transition-colors disabled:opacity-60"
+                title="Download standalone Windows portable .exe (no installer)"
+              >
+                {downloadingExe ? <Loader2 size={13} className="animate-spin" /> : <Package size={13} />}
+                <span>{downloadingExe ? 'Fetching .exe...' : 'Download Portable (.exe)'}</span>
+              </button>
+            </div>
+            {downloadError && (
+              <p className="text-[11px] text-rose-600 dark:text-rose-300 leading-relaxed">
+                {downloadError}
+              </p>
+            )}
           </div>
         )}
 
@@ -459,30 +495,49 @@ export function UpdaterModal({
         </div>
 
         {canSelfUpdate && (
-          <div className="pt-2 border-t border-black/10 dark:border-white/10 flex items-center justify-between gap-3">
-            <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
-              Have a downloaded <code className="font-mono">.zip</code>? Patch in-place without wiping <code className="font-mono">node_modules</code>:
-            </span>
-            <input
-              ref={zipInputRef}
-              type="file"
-              accept=".zip,application/zip"
-              className="hidden"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                e.target.value = '';
-                if (file) void onApplyLocalZip(file);
-              }}
-            />
-            <button
-              type="button"
-              disabled={isInstalling}
-              onClick={() => zipInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-black/10 dark:border-white/15 bg-black/[0.04] dark:bg-white/[0.06] hover:bg-black/[0.08] dark:hover:bg-white/[0.1] text-xs font-medium text-zinc-800 dark:text-zinc-200 shrink-0 disabled:opacity-50"
-            >
-              <FileArchive size={13} />
-              <span>Install .zip</span>
-            </button>
+          <div className="pt-2 border-t border-black/10 dark:border-white/10 space-y-2">
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                Patch from a <code className="font-mono">.zip</code> or grab the standalone portable <code className="font-mono">.exe</code>:
+              </span>
+              <input
+                ref={zipInputRef}
+                type="file"
+                accept=".zip,application/zip"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (file) void onApplyLocalZip(file);
+                }}
+              />
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={downloadingExe}
+                  onClick={() => void handleDownloadExe()}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-black/10 dark:border-white/15 bg-black/[0.04] dark:bg-white/[0.06] hover:bg-black/[0.08] dark:hover:bg-white/[0.1] text-xs font-medium text-zinc-800 dark:text-zinc-200 disabled:opacity-50"
+                  title="Download standalone Windows portable .exe (not installer)"
+                >
+                  {downloadingExe ? <Loader2 size={13} className="animate-spin" /> : <Package size={13} />}
+                  <span>{downloadingExe ? 'Fetching...' : 'Portable .exe'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isInstalling}
+                  onClick={() => zipInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-black/10 dark:border-white/15 bg-black/[0.04] dark:bg-white/[0.06] hover:bg-black/[0.08] dark:hover:bg-white/[0.1] text-xs font-medium text-zinc-800 dark:text-zinc-200 disabled:opacity-50"
+                >
+                  <FileArchive size={13} />
+                  <span>Install .zip</span>
+                </button>
+              </div>
+            </div>
+            {downloadError && (
+              <p className="text-[11px] text-rose-500 dark:text-rose-400 leading-relaxed">
+                {downloadError}
+              </p>
+            )}
           </div>
         )}
       </div>

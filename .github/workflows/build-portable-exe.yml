@@ -1,0 +1,60 @@
+name: Build Windows Portable (.exe)
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-portable:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Install Electron & electron-builder
+        run: npm install --no-save --legacy-peer-deps electron electron-builder
+
+      - name: Build frontend & server bundle
+        run: |
+          npm run build
+          npm run build:server
+
+      - name: Package Windows Portable (.exe)
+        run: npx electron-builder --win portable --publish never
+
+      - name: Verify Portable Executable
+        shell: pwsh
+        run: |
+          $exe = Get-Item "dist-exe\YT-Music-Windows11-Portable.exe"
+          Write-Host "Built: $($exe.FullName) ($([math]::Round($exe.Length / 1MB, 2)) MB)"
+
+      - name: Upload Portable .exe Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: YT-Music-Windows11-Portable-exe
+          path: dist-exe/YT-Music-Windows11-Portable.exe
+
+      - name: Publish to portable-latest GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: portable-latest
+          name: YT Music for Windows 11 (Portable .exe)
+          body: Standalone Windows 11 Portable executable (no installer required). Automatically built from `${{ github.sha }}`.
+          files: dist-exe/YT-Music-Windows11-Portable.exe
+          make_latest: true

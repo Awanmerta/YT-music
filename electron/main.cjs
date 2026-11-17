@@ -84,21 +84,52 @@ function checkHealth() {
   });
 }
 
+function resolveWritableDataDir() {
+  const portableDir = process.env.PORTABLE_EXECUTABLE_DIR;
+  if (portableDir) {
+    const candidate = path.join(portableDir, '.ytm-data');
+    try {
+      fs.mkdirSync(candidate, { recursive: true });
+      const probe = path.join(candidate, '.write-test');
+      fs.writeFileSync(probe, '');
+      fs.unlinkSync(probe);
+      return candidate;
+    } catch {
+      // fall back to Electron userData if portable folder is read-only
+    }
+  }
+  return app.isPackaged ? app.getPath('userData') : path.join(__dirname, '..');
+}
+
 async function ensureBackendRunning() {
   if (await checkHealth()) return;
 
   const projectRoot = path.join(__dirname, '..');
   const env = buildSpawnEnv();
-  const { bin, extraEnv } = resolveNodeBinary(env);
+  const dataDir = resolveWritableDataDir();
+  const packedServer = path.join(projectRoot, 'dist-server', 'server.cjs');
   const tsxCli = path.join(projectRoot, 'node_modules', 'tsx', 'dist', 'cli.mjs');
 
   let spawnError = null;
+  const serverEnvBase = {
+    ...env,
+    YTM_APP_ROOT: projectRoot,
+    YTM_DATA_DIR: dataDir,
+  };
 
-  if (fs.existsSync(tsxCli)) {
+  if (fs.existsSync(packedServer) && (app.isPackaged || !fs.existsSync(tsxCli))) {
+    serverProc = spawn(process.execPath, [packedServer], {
+      cwd: projectRoot,
+      windowsHide: true,
+      env: { ...serverEnvBase, ELECTRON_RUN_AS_NODE: '1', NODE_ENV: 'production' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } else if (fs.existsSync(tsxCli)) {
+    const { bin, extraEnv } = resolveNodeBinary(env);
     serverProc = spawn(bin, [tsxCli, 'server.ts'], {
       cwd: projectRoot,
       windowsHide: true,
-      env: { ...env, ...extraEnv },
+      env: { ...serverEnvBase, ...extraEnv },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
   } else {
@@ -108,7 +139,7 @@ async function ensureBackendRunning() {
     serverProc = spawn(comspec, ['/c', 'npm', 'run', 'dev'], {
       cwd: projectRoot,
       windowsHide: true,
-      env,
+      env: serverEnvBase,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
   }

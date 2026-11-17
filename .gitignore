@@ -8,3 +8,5 @@ coverage/
 !.env.example
 .ytm-discord-rpc.json
 .ytm-updater.json
+dist-server/
+dist-exe/
