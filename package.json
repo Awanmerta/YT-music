@@ -46,6 +46,7 @@
     "appId": "com.ytmusic.windows11",
     "productName": "YT Music for Windows 11",
     "asar": false,
+    "npmRebuild": false,
     "directories": {
       "output": "dist-exe"
     },
@@ -57,6 +58,7 @@
       "public/pwa-192x192.png",
       "public/pwa-512x512.png",
       "package.json",
+      "!node_modules/**/*",
       "!**/*.map"
     ],
     "win": {
@@ -68,7 +70,7 @@
           ]
         }
       ],
-      "icon": "public/icon.ico"
+      "icon": "public/pwa-512x512.png"
     },
     "portable": {
       "artifactName": "YT-Music-Windows11-Portable.exe"

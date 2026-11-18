@@ -1411,10 +1411,85 @@ app.get('/api/download-portable-exe', async (_req, res) => {
     }
 
     if (!chosenAsset) {
+      // Fallback 1: check recent GitHub Actions artifacts (in case workflow uploaded artifact without release)
+      try {
+        const artRes = await fetch(
+          `https://api.github.com/repos/${encodeURIComponent(gh.owner)}/${encodeURIComponent(gh.repo)}/actions/artifacts?per_page=10`,
+          { headers }
+        );
+        if (artRes.ok) {
+          const artJson = (await artRes.json()) as {
+            artifacts?: Array<{
+              name?: string;
+              archive_download_url?: string;
+              expired?: boolean;
+            }>;
+          };
+          const match = (artJson.artifacts || []).find(
+            (a) =>
+              !a.expired &&
+              typeof a.name === 'string' &&
+              typeof a.archive_download_url === 'string' &&
+              a.name.toLowerCase().includes('portable')
+          );
+          if (match?.archive_download_url) {
+            const zipRes = await fetch(match.archive_download_url, {
+              headers,
+              redirect: 'follow',
+            });
+            if (zipRes.ok) {
+              const zipBuf = Buffer.from(await zipRes.arrayBuffer());
+              const entries = parseZipEntries(zipBuf);
+              const exeEntry = entries.find((e) => e.name.toLowerCase().endsWith('.exe'));
+              if (exeEntry) {
+                res.setHeader('Content-Type', 'application/vnd.microsoft.portable-executable');
+                res.setHeader(
+                  'Content-Disposition',
+                  'attachment; filename="YT-Music-Windows11-Portable.exe"'
+                );
+                res.setHeader('Content-Length', String(exeEntry.data.length));
+                res.send(exeEntry.data);
+                return;
+              }
+            }
+          }
+        }
+      } catch {
+        // ignore artifact lookup failures and check workflow status below
+      }
+
+      // Fallback 2: check latest workflow run status for clear diagnostics
+      let statusHint =
+        'No portable .exe has been built on GitHub yet. Sync/push this project to GitHub to run the "Build Windows Portable (.exe)" workflow, or extract the .zip and run build-portable-exe.bat on Windows.';
+      try {
+        const runsRes = await fetch(
+          `https://api.github.com/repos/${encodeURIComponent(gh.owner)}/${encodeURIComponent(gh.repo)}/actions/runs?per_page=3`,
+          { headers }
+        );
+        if (runsRes.ok) {
+          const runsJson = (await runsRes.json()) as {
+            workflow_runs?: Array<{
+              name?: string;
+              status?: string;
+              conclusion?: string | null;
+            }>;
+          };
+          const latestRun = (runsJson.workflow_runs || [])[0];
+          if (latestRun) {
+            if (latestRun.status === 'in_progress' || latestRun.status === 'queued') {
+              statusHint = `GitHub Actions ("${latestRun.name || 'Build Windows Portable (.exe)'}") is currently ${latestRun.status}. Wait ~1–2 minutes for it to finish, then click Download Portable (.exe) again.`;
+            } else if (latestRun.conclusion && latestRun.conclusion !== 'success') {
+              statusHint = `The latest GitHub Actions build ended with "${latestRun.conclusion}". Sync/push the updated workflow fix to GitHub to trigger a fresh build, or run build-portable-exe.bat from the .zip on Windows.`;
+            }
+          }
+        }
+      } catch {
+        // ignore run status lookup failure
+      }
+
       return res.status(404).json({
         needsBuild: true,
-        error:
-          'No portable .exe has been built on GitHub yet. Sync/push this project to GitHub to run the "Build Windows Portable (.exe)" workflow, or extract the .zip and run build-portable-exe.bat on Windows.',
+        error: statusHint,
       });
     }
 

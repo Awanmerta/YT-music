@@ -22,13 +22,12 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: 'npm'
 
       - name: Install dependencies
-        run: npm install --legacy-peer-deps
+        run: npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Install Electron & electron-builder
-        run: npm install --no-save --legacy-peer-deps electron electron-builder
+        run: npm install --no-save --legacy-peer-deps --no-audit --no-fund electron electron-builder
 
       - name: Build frontend & server bundle
         run: |
@@ -36,6 +35,8 @@ jobs:
           npm run build:server
 
       - name: Package Windows Portable (.exe)
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: npx electron-builder --win portable --publish never
 
       - name: Verify Portable Executable
@@ -57,4 +58,5 @@ jobs:
           name: YT Music for Windows 11 (Portable .exe)
           body: Standalone Windows 11 Portable executable (no installer required). Automatically built from `${{ github.sha }}`.
           files: dist-exe/YT-Music-Windows11-Portable.exe
+          overwrite_files: true
           make_latest: true
